@@ -1,0 +1,13 @@
+[package]
+name = "wturval-core"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform core library for 3Dconnexion SpaceMouse hardware (HID + LCD)"
+
+[dependencies]
+anyhow = "1"
+futures-lite = "2"
+hidapi = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+miniz_oxide = "0.8"
+nusb = "0.1"
