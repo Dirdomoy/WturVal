@@ -5,8 +5,9 @@ const PACKET_MAGIC := "WTV1"
 const PACKET_SIZE := 28
 const DEFAULT_PORT := 38414
 const WATCHDOG_TIMEOUT_MS := 150
-const MIN_ORBIT_DIST := 0.25
+const MIN_REF_DIST := 0.5
 const MAX_ORBIT_DIST := 5000.0
+const ROLL_UNWIND_RATE := 10.0
 
 enum NavMode { OBJECT, FLY }
 
@@ -26,6 +27,10 @@ var _view_dist := 5.0
 var _expected_origin := Vector3.ZERO
 var _expected_back := Vector3.BACK
 
+var _unwinding_roll := false
+var _unwind_roll := 0.0
+var _release_requested := false
+
 var _axes := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 var _last_packet_ms := 0
 
@@ -40,7 +45,7 @@ func _enter_tree() -> void:
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.0 (UDP %d — Waiting)" % DEFAULT_PORT
+	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.1 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -57,6 +62,9 @@ func _enter_tree() -> void:
 
 func _exit_tree() -> void:
 	_owning_camera = false
+	_unwinding_roll = false
+	_unwind_roll = 0.0
+	_release_requested = false
 	if _mode_btn:
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
 		_mode_btn.queue_free()
@@ -114,18 +122,37 @@ func _input(event: InputEvent) -> void:
 	if not _owning_camera or not _is_axes_idle():
 		return
 	if event is InputEventMouseButton or (event is InputEventKey and event.pressed and not event.echo):
-		_owning_camera = false
+		_release_requested = true
+
+
+func _start_roll_unwind(camera: Camera3D) -> void:
+	var live_basis := camera.global_basis.orthonormalized()
+	var roll := atan2(_cam_tx.basis.x.dot(live_basis.y), _cam_tx.basis.x.dot(live_basis.x))
+	_owning_camera = false
+	_release_requested = false
+	if absf(roll) > 0.005:
+		_unwind_roll = roll
+		_unwinding_roll = true
+
+
+func _step_roll_unwind(camera: Camera3D, dt: float) -> void:
+	_unwind_roll = lerpf(_unwind_roll, 0.0, 1.0 - exp(-ROLL_UNWIND_RATE * dt))
+	if absf(_unwind_roll) < 0.002:
+		_unwind_roll = 0.0
+		_unwinding_roll = false
+		return
+	# Apply residual roll only on the rendering RID so View3DController never detects an external move.
+	var live_tx := camera.global_transform
+	var rolled := Transform3D((live_tx.basis * Basis(Vector3.BACK, _unwind_roll)).orthonormalized(), live_tx.origin)
+	RenderingServer.camera_set_transform(camera.get_camera_rid(), rolled)
 
 
 func _process(delta: float) -> void:
 	if not Engine.is_editor_hint() or not _listening:
 		return
 
+	var dt := clampf(delta, 0.001, 0.05)
 	_poll_packets()
-
-	if Input.get_mouse_button_mask() != 0:
-		_owning_camera = false
-		return
 
 	var viewport := EditorInterface.get_editor_viewport_3d(0)
 	if viewport == null:
@@ -134,8 +161,16 @@ func _process(delta: float) -> void:
 	if camera == null:
 		return
 
+	if Input.get_mouse_button_mask() != 0 or _release_requested:
+		if _owning_camera:
+			_start_roll_unwind(camera)
+		_release_requested = false
+		if _unwinding_roll:
+			_step_roll_unwind(camera, dt)
+		return
+
 	if _owning_camera and _external_camera_changed(camera):
-		_owning_camera = false
+		_start_roll_unwind(camera)
 
 	if _is_axes_idle():
 		if _owning_camera:
@@ -143,12 +178,18 @@ func _process(delta: float) -> void:
 				camera.global_transform = _cam_tx
 			else:
 				_owning_camera = false
+		elif _unwinding_roll:
+			_step_roll_unwind(camera, dt)
 		return
 
 	if not _owning_camera:
-		_begin_camera_ownership(camera)
+		var start_tx := camera.global_transform
+		if _unwinding_roll:
+			start_tx.basis = (start_tx.basis * Basis(Vector3.BACK, _unwind_roll)).orthonormalized()
+			_unwinding_roll = false
+			_unwind_roll = 0.0
+		_begin_camera_ownership(start_tx)
 
-	var dt := clampf(delta, 0.001, 0.05)
 	var tx := _axes[0]
 	var ty := _axes[1]
 	var tz := _axes[2]
@@ -166,15 +207,15 @@ func _process(delta: float) -> void:
 	_expected_back = _cam_tx.basis.z.normalized()
 
 
-func _begin_camera_ownership(camera: Camera3D) -> void:
-	_cam_tx = camera.global_transform
+func _begin_camera_ownership(start_tx: Transform3D) -> void:
+	_cam_tx = start_tx
 	_cam_tx.basis = _cam_tx.basis.orthonormalized()
 	var back := _cam_tx.basis.z.normalized()
 	_view_dist = 5.0
 	var sel_pos := _selected_center()
 	if sel_pos.is_finite():
 		var d := _cam_tx.origin.distance_to(sel_pos)
-		if d >= MIN_ORBIT_DIST and d <= MAX_ORBIT_DIST:
+		if d >= MIN_REF_DIST and d <= MAX_ORBIT_DIST:
 			_view_dist = d
 	_view_loc = _cam_tx.origin - back * _view_dist
 	_expected_origin = _cam_tx.origin
@@ -201,7 +242,7 @@ func _poll_packets() -> void:
 		if not _logged_first_packet:
 			_logged_first_packet = true
 			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.0 (UDP %d — Active)" % DEFAULT_PORT
+				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.1 (UDP %d — Active)" % DEFAULT_PORT
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
@@ -221,11 +262,6 @@ func _selected_center() -> Vector3:
 	if count > 0:
 		return acc / float(count)
 	return Vector3.INF
-
-
-func _resolve_pivot() -> Vector3:
-	var sel_pos := _selected_center()
-	return sel_pos if sel_pos.is_finite() else _view_loc
 
 
 func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: float, mode_sign: float) -> Basis:
@@ -249,38 +285,38 @@ func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: floa
 	return (Basis(q) * basis).orthonormalized()
 
 
-func _apply_zoom_dolly(back: Vector3, zoom_scale: float) -> void:
-	if zoom_scale < 1.0 and _view_dist * zoom_scale < MIN_ORBIT_DIST:
-		var step := maxf(_view_dist, MIN_ORBIT_DIST) * (1.0 - zoom_scale)
-		if _view_dist > MIN_ORBIT_DIST:
-			_view_loc += back * (_view_dist - MIN_ORBIT_DIST)
-		_view_loc -= back * step
-		_view_dist = MIN_ORBIT_DIST
-	elif zoom_scale > 1.0 and _view_dist < MIN_ORBIT_DIST:
-		_view_dist = minf(_view_dist + MIN_ORBIT_DIST * (zoom_scale - 1.0), MAX_ORBIT_DIST)
-	else:
-		_view_dist = clampf(_view_dist * zoom_scale, MIN_ORBIT_DIST, MAX_ORBIT_DIST)
-
-
 func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
-	var pivot := _resolve_pivot()
+	var sel_pos := _selected_center()
+	var has_obj_pivot := sel_pos.is_finite()
+	var pivot := sel_pos if has_obj_pivot else _view_loc
+
 	var old_basis := _cam_tx.basis
 	var new_basis := _compute_next_basis(old_basis, rx, ry, rz, dt, 1.0)
+	var new_back := new_basis.z.normalized()
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
-	var pan := (-old_basis.x * tx + old_basis.y * tz) * (maxf(_view_dist, MIN_ORBIT_DIST) * _move_speed * dt)
-	_view_loc = pivot + q_delta * (_view_loc - pivot) + pan
+	var eye := _cam_tx.origin
+	var ref_dist := maxf(eye.distance_to(pivot), MIN_REF_DIST) if has_obj_pivot else maxf(_view_dist, MIN_REF_DIST)
+	var pan := (-old_basis.x * tx + old_basis.y * tz) * (ref_dist * _move_speed * dt)
+	eye = pivot + q_delta * (eye - pivot) + pan
 
-	var new_back := new_basis.z.normalized()
-	_apply_zoom_dolly(new_back, exp(-ty * _zoom_speed * dt))
+	var zoom_scale := exp(-ty * _zoom_speed * dt)
+	var dolly_delta := ref_dist * (zoom_scale - 1.0)
+	eye += new_back * dolly_delta
 
+	_view_dist = (
+		clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
+		if has_obj_pivot
+		else clampf(_view_dist + dolly_delta, MIN_REF_DIST, MAX_ORBIT_DIST)
+	)
+	_view_loc = eye - new_back * _view_dist
 	_cam_tx.basis = new_basis
-	_cam_tx.origin = _view_loc + new_back * _view_dist
+	_cam_tx.origin = eye
 
 
 func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
 	var b := _cam_tx.basis
-	var move := (b.x * tx + b.y * tz + b.z * ty) * (maxf(_view_dist, 0.5) * _move_speed * dt)
+	var move := (b.x * tx + b.y * tz + b.z * ty) * (maxf(_view_dist, MIN_REF_DIST) * _move_speed * dt)
 	_cam_tx.origin += move
 	_cam_tx.basis = _compute_next_basis(b, rx, ry, rz, dt, -1.0)
 	_view_loc = _cam_tx.origin - _cam_tx.basis.z.normalized() * _view_dist

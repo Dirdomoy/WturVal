@@ -12,7 +12,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 1),
+    "version": (0, 3, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > View > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -22,7 +22,7 @@ bl_info = {
 PACKET_MAGIC = b"WTV1"
 PACKET_STRUCT = struct.Struct("<4s6f")
 WATCHDOG_TIMEOUT_SECS = 0.15
-MIN_ORBIT_DIST = 0.25
+MIN_REF_DIST = 0.5
 MAX_ORBIT_DIST = 1_000_000.0
 
 _sock: socket.socket | None = None
@@ -129,22 +129,22 @@ def _object_world_center(obj: bpy.types.Object) -> Vector:
     return obj.matrix_world.translation.copy()
 
 
-def _resolve_pivot(rv3d: bpy.types.RegionView3D, prefs: WturValPreferences) -> Vector:
+def _resolve_pivot(rv3d: bpy.types.RegionView3D, prefs: WturValPreferences) -> tuple[Vector, bool]:
     if not prefs.auto_pivot:
-        return rv3d.view_location.copy()
+        return rv3d.view_location.copy(), False
 
     selected = getattr(bpy.context, "selected_objects", None) or []
     if selected:
         acc = Vector((0.0, 0.0, 0.0))
         for obj in selected:
             acc += _object_world_center(obj)
-        return acc / float(len(selected))
+        return acc / float(len(selected)), True
 
     active = getattr(bpy.context, "active_object", None)
     if active is not None:
-        return _object_world_center(active)
+        return _object_world_center(active), True
 
-    return rv3d.view_location.copy()
+    return rv3d.view_location.copy(), False
 
 
 def _compute_rotation_delta(
@@ -175,20 +175,6 @@ def _compute_rotation_delta(
     if mag < 1e-6:
         return Quaternion((1.0, 0.0, 0.0, 0.0))
     return Quaternion(omega / mag, mag * rot_scale)
-
-
-def _apply_zoom_dolly(rv3d: bpy.types.RegionView3D, back: Vector, zoom_factor: float) -> None:
-    cur_dist = rv3d.view_distance
-    if zoom_factor < 1.0 and cur_dist * zoom_factor < MIN_ORBIT_DIST:
-        step = max(cur_dist, MIN_ORBIT_DIST) * (1.0 - zoom_factor)
-        if cur_dist > MIN_ORBIT_DIST:
-            rv3d.view_location += back * (cur_dist - MIN_ORBIT_DIST)
-        rv3d.view_location -= back * step
-        rv3d.view_distance = MIN_ORBIT_DIST
-    elif zoom_factor > 1.0 and cur_dist < MIN_ORBIT_DIST:
-        rv3d.view_distance = min(cur_dist + MIN_ORBIT_DIST * (zoom_factor - 1.0), MAX_ORBIT_DIST)
-    else:
-        rv3d.view_distance = min(max(cur_dist * zoom_factor, MIN_ORBIT_DIST), MAX_ORBIT_DIST)
 
 
 def _apply_to_viewports(dt: float) -> None:
@@ -228,42 +214,68 @@ def _apply_to_viewports(dt: float) -> None:
             right = rot @ Vector((1.0, 0.0, 0.0))
             up = rot @ Vector((0.0, 1.0, 0.0))
             back = rot @ Vector((0.0, 0.0, 1.0))
+            eye = rv3d.view_location + back * rv3d.view_distance
 
             if prefs.nav_mode == "FLY":
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
-                eye = rv3d.view_location + back * rv3d.view_distance
                 eye += (
                     right * (tx * pan_sx)
                     + up * (tz * pan_sz)
                     + back * (ty * pan_sy)
-                ) * (max(rv3d.view_distance, 0.5) * 1.6 * move_scale)
-                new_rot = q_delta @ rot
-                new_rot.normalize()
+                ) * (max(rv3d.view_distance, MIN_REF_DIST) * 1.6 * move_scale)
+                new_rot = (q_delta @ rot).normalized()
                 rv3d.view_rotation = new_rot
                 rv3d.view_location = eye - (new_rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
             elif prefs.nav_mode == "CAMERA":
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
-                pan_step = max(rv3d.view_distance, MIN_ORBIT_DIST) * 1.6 * move_scale
-                rv3d.view_location += (right * (tx * pan_sx) + up * (tz * pan_sz)) * pan_step
-                new_rot = q_delta @ rot
-                new_rot.normalize()
-                rv3d.view_rotation = new_rot
+                new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
                 zoom_factor = math.exp(ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
-                _apply_zoom_dolly(rv3d, new_back, zoom_factor)
+                if rv3d.is_perspective:
+                    ref_dist = max(rv3d.view_distance, MIN_REF_DIST)
+                    pan_delta = (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    dolly_delta = ref_dist * (zoom_factor - 1.0)
+                    eye += pan_delta + new_back * dolly_delta
+                    new_dist = min(max(rv3d.view_distance + dolly_delta, MIN_REF_DIST), MAX_ORBIT_DIST)
+                    rv3d.view_rotation = new_rot
+                    rv3d.view_distance = new_dist
+                    rv3d.view_location = eye - new_back * new_dist
+                else:
+                    ref_dist = max(rv3d.view_distance, 0.1)
+                    rv3d.view_location += (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    rv3d.view_rotation = new_rot
+                    rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
             else:
                 # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto-Pivot orbits selection).
-                pivot = _resolve_pivot(rv3d, prefs)
+                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs)
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
-                pan_step = max(rv3d.view_distance, MIN_ORBIT_DIST) * 1.6 * move_scale
-                pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * pan_step
-                rv3d.view_location = pivot + (q_delta @ (rv3d.view_location - pivot)) + pan_delta
-                new_rot = q_delta @ rot
-                new_rot.normalize()
-                rv3d.view_rotation = new_rot
+                new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
                 zoom_factor = math.exp(-ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
-                _apply_zoom_dolly(rv3d, new_back, zoom_factor)
+                if rv3d.is_perspective:
+                    ref_dist = (
+                        max((eye - pivot).length, MIN_REF_DIST)
+                        if has_obj_pivot
+                        else max(rv3d.view_distance, MIN_REF_DIST)
+                    )
+                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    eye = pivot + (q_delta @ (eye - pivot)) + pan_delta
+                    dolly_delta = ref_dist * (zoom_factor - 1.0)
+                    eye += new_back * dolly_delta
+                    new_dist = (
+                        min(max((eye - pivot).length, MIN_REF_DIST), MAX_ORBIT_DIST)
+                        if has_obj_pivot
+                        else min(max(rv3d.view_distance + dolly_delta, MIN_REF_DIST), MAX_ORBIT_DIST)
+                    )
+                    rv3d.view_rotation = new_rot
+                    rv3d.view_distance = new_dist
+                    rv3d.view_location = eye - new_back * new_dist
+                else:
+                    ref_dist = max(rv3d.view_distance, 0.1)
+                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    rv3d.view_location = pivot + (q_delta @ (rv3d.view_location - pivot)) + pan_delta
+                    rv3d.view_rotation = new_rot
+                    rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
 
             area.tag_redraw()
 
