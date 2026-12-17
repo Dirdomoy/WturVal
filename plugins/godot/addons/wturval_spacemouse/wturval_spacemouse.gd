@@ -6,6 +6,7 @@ const PACKET_SIZE := 28
 const DEFAULT_PORT := 38414
 const WATCHDOG_TIMEOUT_MS := 150
 const MIN_REF_DIST := 0.5
+const FREE_SPACE_MIN_DIST := 4.0
 const MAX_ORBIT_DIST := 5000.0
 const ROLL_UNWIND_RATE := 8.0
 const NAV_MOUSE_MASK := MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE
@@ -40,6 +41,7 @@ var _owning_camera := false
 var _cam_tx := Transform3D.IDENTITY
 var _view_loc := Vector3.ZERO
 var _view_dist := 5.0
+var _has_view_state := false
 var _expected_origin := Vector3.ZERO
 var _expected_back := Vector3.BACK
 
@@ -71,7 +73,7 @@ func _enter_tree() -> void:
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.4 (UDP %d — Waiting)" % DEFAULT_PORT
+	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.5 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -93,6 +95,7 @@ func _exit_tree() -> void:
 		if cam != null:
 			_set_render_camera_tx(cam, cam.global_transform)
 	_owning_camera = false
+	_has_view_state = false
 	_unwinding_roll = false
 	_unwind_roll = 0.0
 	_release_requested = false
@@ -313,6 +316,7 @@ func _start_roll_unwind(camera: Camera3D) -> void:
 	var live_basis := _godot_level_tx(camera.global_transform).basis
 	var roll := atan2(_cam_tx.basis.x.dot(live_basis.y), _cam_tx.basis.x.dot(live_basis.x))
 	_owning_camera = false
+	_has_view_state = false
 	_release_requested = false
 	_rs_sync_frames = 0
 	if absf(roll) > 0.005:
@@ -351,6 +355,7 @@ func _process(delta: float) -> void:
 	if (Input.get_mouse_button_mask() & NAV_MOUSE_MASK) != 0 or _release_requested:
 		if _owning_camera:
 			_start_roll_unwind(camera)
+		_has_view_state = false
 		_release_requested = false
 		if _unwinding_roll:
 			_step_roll_unwind(viewport, camera, dt)
@@ -359,6 +364,8 @@ func _process(delta: float) -> void:
 	if _is_axes_idle():
 		if _owning_camera and _external_camera_changed(camera):
 			_start_roll_unwind(camera)
+		elif not _owning_camera and _has_view_state and _external_camera_changed(camera):
+			_has_view_state = false
 		if _owning_camera:
 			if _rs_sync_frames > 0:
 				_set_render_camera_tx(camera, _cam_tx)
@@ -408,8 +415,9 @@ func _begin_camera_ownership(start_tx: Transform3D) -> void:
 	var sel_pos: Vector3 = _selection_key_and_center()[1]
 	if sel_pos.is_finite():
 		_view_dist = clampf(_cam_tx.origin.distance_to(sel_pos), MIN_REF_DIST, MAX_ORBIT_DIST)
-	else:
+	elif not _has_view_state:
 		_view_dist = _estimate_scene_distance(_cam_tx.origin, -back)
+	_has_view_state = true
 	_view_loc = _cam_tx.origin - back * _view_dist
 	_expected_origin = _cam_tx.origin
 	_expected_back = back
@@ -435,7 +443,7 @@ func _poll_packets() -> void:
 		if not _logged_first_packet:
 			_logged_first_packet = true
 			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.4 (UDP %d — Active)" % DEFAULT_PORT
+				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.5 (UDP %d — Active)" % DEFAULT_PORT
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
@@ -471,7 +479,6 @@ func _selection_key_and_center() -> Array:
 func _estimate_scene_distance(eye: Vector3, forward: Vector3) -> float:
 	var root := EditorInterface.get_edited_scene_root()
 	var best_front := INF
-	var best_any := INF
 	if root != null:
 		var stack: Array[Node] = [root]
 		var visited := 0
@@ -480,23 +487,53 @@ func _estimate_scene_distance(eye: Vector3, forward: Vector3) -> float:
 			visited += 1
 			if n is Node3D and not (n as Node3D).is_visible_in_tree():
 				continue
-			if n is VisualInstance3D:
+			if n is GeometryInstance3D:
 				var c := _node_visual_center(n as Node3D)
 				var to_c := c - eye
 				var d := to_c.length()
-				if d < best_any:
-					best_any = d
 				if to_c.dot(forward) > 0.0 and d < best_front:
 					best_front = d
 			for child in n.get_children():
 				stack.push_back(child)
 	if is_finite(best_front):
 		return clampf(best_front, MIN_REF_DIST, MAX_ORBIT_DIST)
-	if is_finite(best_any):
-		return clampf(best_any, MIN_REF_DIST, MAX_ORBIT_DIST)
-	if eye.length() > MIN_REF_DIST:
-		return clampf(eye.length(), MIN_REF_DIST, MAX_ORBIT_DIST)
-	return 5.0
+	if absf(forward.y) > 0.08:
+		var t := -eye.y / forward.y
+		if t > 0.0:
+			return clampf(t, FREE_SPACE_MIN_DIST, 200.0)
+	return clampf(maxf(absf(eye.y) * 1.5, 5.0), 5.0, MAX_ORBIT_DIST)
+
+
+func _raycast_front_geometry_dist(eye: Vector3, forward: Vector3) -> float:
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		return INF
+	var best := INF
+	var stack: Array[Node] = [root]
+	var visited := 0
+	while not stack.is_empty() and visited < 256:
+		var n: Node = stack.pop_back()
+		visited += 1
+		if n is Node3D and not (n as Node3D).is_visible_in_tree():
+			continue
+		if n is GeometryInstance3D:
+			var g := n as GeometryInstance3D
+			var aabb := g.get_aabb().grow(0.05)
+			if aabb.size.length_squared() > 1e-6:
+				var inv_tx := g.global_transform.affine_inverse()
+				var local_from := inv_tx * eye
+				if not aabb.has_point(local_from):
+					var local_dir := (inv_tx.basis * forward).normalized()
+					if local_dir.length_squared() > 0.5:
+						var hit_local = aabb.intersects_ray(local_from, local_dir)
+						if hit_local != null:
+							var world_hit: Vector3 = g.global_transform * (hit_local as Vector3)
+							var d := (world_hit - eye).dot(forward)
+							if d > 0.05 and d < best:
+								best = d
+		for child in n.get_children():
+			stack.push_back(child)
+	return best
 
 
 func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: float, mode_sign: float) -> Basis:
@@ -547,6 +584,17 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
 	var eye := _cam_tx.origin
+	var min_free_dist := MIN_REF_DIST
+	if not has_obj_pivot:
+		var free_floor := clampf(maxf(absf(eye.y) * 1.5, FREE_SPACE_MIN_DIST), FREE_SPACE_MIN_DIST, MAX_ORBIT_DIST)
+		var front_hit := _raycast_front_geometry_dist(eye, -old_basis.z.normalized())
+		min_free_dist = clampf(front_hit, MIN_REF_DIST, free_floor) if is_finite(front_hit) else free_floor
+		if _view_dist < min_free_dist:
+			var recover_rate := 16.0 if ty < -0.02 else 7.0
+			_view_dist = lerpf(_view_dist, min_free_dist, 1.0 - exp(-recover_rate * dt))
+			if min_free_dist - _view_dist < 0.02:
+				_view_dist = min_free_dist
+
 	var ref_dist := maxf(eye.distance_to(pivot), MIN_REF_DIST) if has_obj_pivot else maxf(_view_dist, MIN_REF_DIST)
 	var pan := (-old_basis.x * tx + old_basis.y * tz) * (ref_dist * _move_speed * dt)
 	eye = pivot + q_delta * (eye - pivot) + pan
@@ -555,11 +603,13 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 	var dolly_delta := ref_dist * (zoom_scale - 1.0)
 	eye += new_back * dolly_delta
 
-	_view_dist = (
-		clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
-		if has_obj_pivot
-		else clampf(_view_dist + dolly_delta, MIN_REF_DIST, MAX_ORBIT_DIST)
-	)
+	if has_obj_pivot:
+		_view_dist = clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
+	else:
+		var next_dist := _view_dist + dolly_delta
+		if next_dist < min_free_dist:
+			next_dist = maxf(_view_dist, min_free_dist) if _view_dist >= min_free_dist else _view_dist
+		_view_dist = clampf(next_dist, MIN_REF_DIST, MAX_ORBIT_DIST)
 	_view_loc = eye - new_back * _view_dist
 	_cam_tx.basis = new_basis
 	_cam_tx.origin = eye
@@ -567,7 +617,8 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 
 func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
 	var b := _cam_tx.basis
-	var move := (b.x * tx + b.y * tz + b.z * ty) * (maxf(_view_dist, MIN_REF_DIST) * _move_speed * dt)
+	var fly_floor := clampf(maxf(absf(_cam_tx.origin.y) * 1.5, FREE_SPACE_MIN_DIST), FREE_SPACE_MIN_DIST, MAX_ORBIT_DIST)
+	var move := (b.x * tx + b.y * tz + b.z * ty) * (maxf(_view_dist, fly_floor) * _move_speed * dt)
 	_cam_tx.origin += move
 	_cam_tx.basis = _compute_next_basis(b, rx, ry, rz, dt, -1.0)
 	_view_loc = _cam_tx.origin - _cam_tx.basis.z.normalized() * _view_dist
