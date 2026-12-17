@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "wturval_spacemouse"
-version = "0.3.4"
+version = "0.3.5"
 name = "WturVal SpaceMouse"
 tagline = "Smooth 6DoF viewport navigation from WturVal daemon over local UDP"
 maintainer = "WturVal <https://github.com/Dirdomoy/WturVal>"

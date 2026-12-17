@@ -15,7 +15,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 4),
+    "version": (0, 3, 5),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -46,6 +46,7 @@ _last_sel_signature: tuple[str, ...] = ()
 _draw_handler: object | None = None
 _active_pivot: Vector | None = None
 _last_active_nav_time: float = 0.0
+_smoothed_ref_dist: float = 5.0
 
 
 def _get_prefs() -> WturValPreferences | None:
@@ -160,7 +161,7 @@ def _selected_bbox_center() -> Vector | None:
     return None
 
 
-def _raycast_viewport_center(eye: Vector, back: Vector) -> Vector | None:
+def _raycast_viewport_center(eye: Vector, right: Vector, up: Vector, back: Vector) -> Vector | None:
     scene = getattr(bpy.context, "scene", None)
     if scene is None:
         return None
@@ -170,7 +171,24 @@ def _raycast_viewport_center(eye: Vector, back: Vector) -> Vector | None:
         hit, loc, _norm, _idx, _obj, _mat = scene.ray_cast(
             depsgraph, eye + forward * 0.02, forward, distance=10000.0
         )
-        return loc.copy() if hit else None
+        if hit:
+            return loc.copy()
+
+        # Small-cone fallback catches nearby geometry across thin gaps (e.g., between fingers).
+        best_loc: Vector | None = None
+        best_dist = 10000.0
+        for s in (0.03, 0.06):
+            for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                ray_dir = (forward + right * (dx * s) + up * (dy * s)).normalized()
+                hit, loc, _norm, _idx, _obj, _mat = scene.ray_cast(
+                    depsgraph, eye + ray_dir * 0.02, ray_dir, distance=10000.0
+                )
+                if hit:
+                    d = (loc - eye).length
+                    if d < best_dist:
+                        best_dist = d
+                        best_loc = loc.copy()
+        return best_loc
     except RuntimeError:
         return None
 
@@ -179,34 +197,63 @@ def _resolve_pivot(
     rv3d: bpy.types.RegionView3D,
     prefs: WturValPreferences,
     eye: Vector,
+    right: Vector,
+    up: Vector,
     back: Vector,
     rot_mag: float,
     trans_mag: float,
-) -> tuple[Vector, bool]:
+    dt: float,
+) -> tuple[Vector, bool, bool]:
     global _surface_pivot, _surface_pivot_dirty, _last_sel_signature
 
     if prefs.pivot_mode == "VIEW":
-        return rv3d.view_location.copy(), False
-
-    if prefs.pivot_mode == "OBJECT":
-        center = _selected_bbox_center()
-        return (center, True) if center is not None else (rv3d.view_location.copy(), False)
+        return rv3d.view_location.copy(), False, False
 
     sel_objs = getattr(bpy.context, "selected_objects", None) or []
     sel_sig = tuple(o.name for o in sel_objs)
-    if sel_sig != _last_sel_signature:
+    sel_changed = sel_sig != _last_sel_signature
+    if sel_changed:
         _last_sel_signature = sel_sig
+
+    if prefs.pivot_mode == "OBJECT":
+        center = _selected_bbox_center()
+        return (center, True, sel_changed) if center is not None else (rv3d.view_location.copy(), False, False)
+
+    if sel_changed:
         _surface_pivot_dirty = True
 
-    if _was_idle or _surface_pivot_dirty or (trans_mag >= 0.04 and trans_mag > rot_mag * 1.5):
-        _surface_pivot = _raycast_viewport_center(eye, back)
+    forward = -back.normalized()
+    if _was_idle or _surface_pivot_dirty:
+        hit = _raycast_viewport_center(eye, right, up, back)
+        if hit is not None:
+            _surface_pivot = hit
+        elif not sel_changed and _surface_pivot is not None:
+            # Preserve local working depth when starting a gesture in empty space beside limbs.
+            prev_d = min(max((eye - _surface_pivot).length, MIN_REF_DIST), MAX_ORBIT_DIST)
+            _surface_pivot = eye + forward * prev_d
+        else:
+            _surface_pivot = _selected_bbox_center()
         _surface_pivot_dirty = False
+        return (
+            (_surface_pivot.copy(), True, True)
+            if _surface_pivot is not None
+            else (rv3d.view_location.copy(), False, True)
+        )
+
+    if rot_mag < 0.02 and trans_mag >= 0.04:
+        hit = _raycast_viewport_center(eye, right, up, back)
+        if hit is None and _surface_pivot is not None:
+            prev_d = min(max((eye - _surface_pivot).length, MIN_REF_DIST), MAX_ORBIT_DIST)
+            hit = eye + forward * prev_d
+        if hit is not None:
+            alpha = 1.0 - math.exp(-12.0 * dt)
+            _surface_pivot = hit if _surface_pivot is None else _surface_pivot.lerp(hit, alpha)
 
     if _surface_pivot is not None:
-        return _surface_pivot.copy(), True
+        return _surface_pivot.copy(), True, False
 
     center = _selected_bbox_center()
-    return (center, True) if center is not None else (rv3d.view_location.copy(), False)
+    return (center, True, False) if center is not None else (rv3d.view_location.copy(), False, False)
 
 
 def _compute_rotation_delta(
@@ -294,7 +341,7 @@ def _draw_pivot_overlay() -> None:
 
 
 def _apply_to_viewports(dt: float) -> None:
-    global _was_idle, _active_pivot, _last_active_nav_time
+    global _was_idle, _active_pivot, _last_active_nav_time, _smoothed_ref_dist
     prefs = _get_prefs()
     if prefs is None:
         return
@@ -379,7 +426,9 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
             else:
                 # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto Surface orbits geometry).
-                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs, eye, back, rot_mag, trans_mag)
+                pivot, has_obj_pivot, snap_dist = _resolve_pivot(
+                    rv3d, prefs, eye, right, up, back, rot_mag, trans_mag, dt
+                )
                 _active_pivot = pivot.copy()
                 _last_active_nav_time = time.monotonic()
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
@@ -387,11 +436,16 @@ def _apply_to_viewports(dt: float) -> None:
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
                 zoom_factor = math.exp(-ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 if rv3d.is_perspective:
-                    ref_dist = (
+                    target_ref_dist = (
                         max((eye - pivot).length, MIN_REF_DIST)
                         if has_obj_pivot
                         else max(rv3d.view_distance, MIN_REF_DIST)
                     )
+                    if snap_dist or _was_idle:
+                        _smoothed_ref_dist = target_ref_dist
+                    else:
+                        _smoothed_ref_dist += (target_ref_dist - _smoothed_ref_dist) * (1.0 - math.exp(-10.0 * dt))
+                    ref_dist = _smoothed_ref_dist
                     pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
                     eye = pivot + (q_delta @ (eye - pivot)) + pan_delta
                     dolly_delta = ref_dist * (zoom_factor - 1.0)
@@ -576,7 +630,7 @@ def register() -> None:
 
 
 def unregister() -> None:
-    global _draw_handler, _active_pivot, _last_active_nav_time, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
+    global _draw_handler, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
     if bpy.app.timers.is_registered(_timer_tick):
         bpy.app.timers.unregister(_timer_tick)
 
@@ -588,6 +642,7 @@ def unregister() -> None:
     _set_native_ndof_enabled(True)
     _active_pivot = None
     _last_active_nav_time = 0.0
+    _smoothed_ref_dist = 5.0
     _surface_pivot = None
     _surface_pivot_dirty = True
     _was_idle = True

@@ -48,6 +48,14 @@ var _unwind_roll := 0.0
 var _release_requested := false
 var _rs_sync_frames := 0
 
+var _last_sel_key := 0
+var _smoothed_obj_pivot := Vector3.ZERO
+var _has_smoothed_pivot := false
+
+var _lmb_down_pos := Vector2.ZERO
+var _lmb_dragging_box := false
+var _lmb_sel_transforms: Dictionary = {}
+
 var _axes := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 var _last_packet_ms := 0
 
@@ -58,11 +66,12 @@ var _horizon_btn: Button
 func _enter_tree() -> void:
 	# Run after Node3DEditorViewport::_notification(PROCESS) so full 6DoF / roll renders cleanly.
 	process_priority = 1000
+	set_input_event_forwarding_always_enabled()
 	_start_udp(DEFAULT_PORT)
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.3 (UDP %d — Waiting)" % DEFAULT_PORT
+	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.4 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -88,6 +97,10 @@ func _exit_tree() -> void:
 	_unwind_roll = 0.0
 	_release_requested = false
 	_rs_sync_frames = 0
+	_has_smoothed_pivot = false
+	_last_sel_key = 0
+	_lmb_dragging_box = false
+	_lmb_sel_transforms.clear()
 	if _mode_btn:
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
 		_mode_btn.queue_free()
@@ -135,8 +148,8 @@ func _is_axes_idle() -> bool:
 
 func _external_camera_changed(camera: Camera3D) -> bool:
 	return (
-		camera.global_position.distance_to(_expected_origin) > 0.01
-		or camera.global_basis.z.normalized().dot(_expected_back) < 0.998
+		camera.global_position.distance_to(_expected_origin) > maxf(0.05, _view_dist * 0.005)
+		or camera.global_basis.z.normalized().dot(_expected_back) < 0.995
 	)
 
 
@@ -160,6 +173,133 @@ func _godot_level_tx(tx: Transform3D) -> Transform3D:
 	return Transform3D(Basis.from_euler(Vector3(e.x, e.y, 0.0)).orthonormalized(), tx.origin)
 
 
+func _visual_camera_tx(camera: Camera3D) -> Transform3D:
+	if _owning_camera:
+		return Transform3D(_cam_tx.basis, camera.global_position)
+	if _unwinding_roll:
+		var tx := camera.global_transform
+		return Transform3D((tx.basis * Basis(Vector3.BACK, _unwind_roll)).orthonormalized(), tx.origin)
+	return camera.global_transform
+
+
+func _current_roll_angle(camera: Camera3D) -> float:
+	if _owning_camera:
+		var level_basis := _godot_level_tx(_cam_tx).basis
+		return atan2(_cam_tx.basis.x.dot(level_basis.y), _cam_tx.basis.x.dot(level_basis.x))
+	if _unwinding_roll:
+		return _unwind_roll
+	return 0.0
+
+
+func _did_lmb_transforms_change() -> bool:
+	for node in _lmb_sel_transforms.keys():
+		if is_instance_valid(node) and node is Node3D:
+			if not (node as Node3D).global_transform.is_equal_approx(_lmb_sel_transforms[node]):
+				return true
+	return false
+
+
+func _node_in_screen_rect(node: Node3D, root: Node, camera: Camera3D, rect: Rect2) -> bool:
+	if node is VisualInstance3D:
+		var aabb := (node as VisualInstance3D).get_aabb()
+		var center := node.global_transform * aabb.get_center()
+		if not camera.is_position_behind(center) and rect.has_point(camera.unproject_position(center)):
+			return true
+		if aabb.size.length_squared() > 1e-6:
+			for i in range(8):
+				var ep := node.global_transform * aabb.get_endpoint(i)
+				if not camera.is_position_behind(ep) and rect.has_point(camera.unproject_position(ep)):
+					return true
+		return false
+	if node != root and (node is Light3D or node is Camera3D or node is Marker3D or node.get_child_count() == 0):
+		var p := node.global_position
+		return not camera.is_position_behind(p) and rect.has_point(camera.unproject_position(p))
+	return false
+
+
+func _apply_rolled_box_select(camera: Camera3D, visual_tx: Transform3D, rect: Rect2, append: bool, prev_sel: Array[Node]) -> void:
+	if not is_instance_valid(camera):
+		return
+	var root := EditorInterface.get_edited_scene_root()
+	if root == null:
+		return
+	var sel := EditorInterface.get_selection()
+	if sel == null:
+		return
+
+	var saved_tx := camera.global_transform
+	camera.global_transform = visual_tx
+	camera.force_update_transform()
+
+	var hits: Array[Node] = []
+	var stack: Array[Node] = [root]
+	var visited := 0
+	while not stack.is_empty() and visited < 512:
+		var n: Node = stack.pop_back()
+		visited += 1
+		if n is Node3D:
+			var n3d := n as Node3D
+			if not n3d.is_visible_in_tree():
+				continue
+			if _node_in_screen_rect(n3d, root, camera, rect):
+				hits.append(n3d)
+		for child in n.get_children():
+			stack.push_back(child)
+
+	camera.global_transform = saved_tx
+	_set_render_camera_tx(camera, visual_tx if (_owning_camera or _unwinding_roll) else saved_tx)
+
+	sel.clear()
+	if append:
+		for node in prev_sel:
+			if is_instance_valid(node):
+				sel.add_node(node)
+	for node in hits:
+		sel.add_node(node)
+
+
+func _forward_3d_gui_input(viewport_camera: Camera3D, event: InputEvent) -> int:
+	if not (_owning_camera or _unwinding_roll):
+		return EditorPlugin.AFTER_GUI_INPUT_PASS
+	var vp := EditorInterface.get_editor_viewport_3d(0)
+	if vp == null or viewport_camera != vp.get_camera_3d():
+		return EditorPlugin.AFTER_GUI_INPUT_PASS
+
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var visual_tx := _visual_camera_tx(viewport_camera)
+		viewport_camera.global_transform = visual_tx
+		viewport_camera.force_update_transform()
+		_rs_sync_frames = 2
+
+		if event.pressed:
+			_lmb_down_pos = event.position
+			_lmb_dragging_box = false
+			_lmb_sel_transforms.clear()
+			var sel := EditorInterface.get_selection()
+			if sel != null:
+				for node in sel.get_selected_nodes():
+					if node is Node3D:
+						_lmb_sel_transforms[node] = (node as Node3D).global_transform
+		else:
+			if _lmb_dragging_box and absf(_current_roll_angle(viewport_camera)) > 0.03 and not _did_lmb_transforms_change():
+				var rect := Rect2(_lmb_down_pos, Vector2.ZERO).expand(event.position)
+				var prev_sel: Array[Node] = []
+				var sel := EditorInterface.get_selection()
+				if sel != null:
+					prev_sel = sel.get_selected_nodes().duplicate()
+				call_deferred("_apply_rolled_box_select", viewport_camera, visual_tx, rect, event.shift_pressed, prev_sel)
+			_lmb_dragging_box = false
+			_lmb_sel_transforms.clear()
+	elif event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:
+		viewport_camera.global_transform = _visual_camera_tx(viewport_camera)
+		viewport_camera.force_update_transform()
+		_rs_sync_frames = 2
+		if event.position.distance_to(_lmb_down_pos) > 10.0:
+			_lmb_dragging_box = true
+
+	return EditorPlugin.AFTER_GUI_INPUT_PASS
+
+
 func _input(event: InputEvent) -> void:
 	if not _owning_camera or not _is_axes_idle():
 		return
@@ -170,7 +310,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _start_roll_unwind(camera: Camera3D) -> void:
-	var live_basis := camera.global_basis.orthonormalized()
+	var live_basis := _godot_level_tx(camera.global_transform).basis
 	var roll := atan2(_cam_tx.basis.x.dot(live_basis.y), _cam_tx.basis.x.dot(live_basis.x))
 	_owning_camera = false
 	_release_requested = false
@@ -216,15 +356,14 @@ func _process(delta: float) -> void:
 			_step_roll_unwind(viewport, camera, dt)
 		return
 
-	if _owning_camera and _external_camera_changed(camera):
-		_start_roll_unwind(camera)
-
 	if _is_axes_idle():
+		if _owning_camera and _external_camera_changed(camera):
+			_start_roll_unwind(camera)
 		if _owning_camera:
 			if _rs_sync_frames > 0:
 				_set_render_camera_tx(camera, _cam_tx)
 				_rs_sync_frames -= 1
-			if camera.global_basis.is_equal_approx(_cam_tx.basis):
+			if _godot_level_tx(_cam_tx).basis.is_equal_approx(_cam_tx.basis):
 				_owning_camera = false
 		elif _unwinding_roll:
 			_step_roll_unwind(viewport, camera, dt)
@@ -263,8 +402,10 @@ func _process(delta: float) -> void:
 func _begin_camera_ownership(start_tx: Transform3D) -> void:
 	_cam_tx = start_tx
 	_cam_tx.basis = _cam_tx.basis.orthonormalized()
+	_has_smoothed_pivot = false
+	_last_sel_key = 0
 	var back := _cam_tx.basis.z.normalized()
-	var sel_pos := _selected_center()
+	var sel_pos: Vector3 = _selection_key_and_center()[1]
 	if sel_pos.is_finite():
 		_view_dist = clampf(_cam_tx.origin.distance_to(sel_pos), MIN_REF_DIST, MAX_ORBIT_DIST)
 	else:
@@ -294,7 +435,7 @@ func _poll_packets() -> void:
 		if not _logged_first_packet:
 			_logged_first_packet = true
 			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.3 (UDP %d — Active)" % DEFAULT_PORT
+				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.4 (UDP %d — Active)" % DEFAULT_PORT
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
@@ -309,19 +450,22 @@ func _node_visual_center(node: Node3D) -> Vector3:
 	return node.global_position
 
 
-func _selected_center() -> Vector3:
+func _selection_key_and_center() -> Array:
 	var sel := EditorInterface.get_selection()
 	if sel == null:
-		return Vector3.INF
+		return [0, Vector3.INF]
 	var acc := Vector3.ZERO
 	var count := 0
+	var key := 0
 	for node in sel.get_selected_nodes():
 		if node is Node3D:
-			acc += _node_visual_center(node as Node3D)
+			var n3d := node as Node3D
+			acc += _node_visual_center(n3d)
+			key = hash([key, n3d.get_instance_id()])
 			count += 1
 	if count > 0:
-		return acc / float(count)
-	return Vector3.INF
+		return [key, acc / float(count)]
+	return [0, Vector3.INF]
 
 
 func _estimate_scene_distance(eye: Vector3, forward: Vector3) -> float:
@@ -377,9 +521,25 @@ func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: floa
 
 
 func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
-	var sel_pos := _selected_center()
+	var sel_info := _selection_key_and_center()
+	var sel_key: int = sel_info[0]
+	var sel_pos: Vector3 = sel_info[1]
 	var has_obj_pivot := sel_pos.is_finite()
-	var pivot := sel_pos if has_obj_pivot else _view_loc
+	var pivot := _view_loc
+	if has_obj_pivot:
+		if not _has_smoothed_pivot:
+			_smoothed_obj_pivot = sel_pos
+			_has_smoothed_pivot = true
+			_last_sel_key = sel_key
+		elif sel_key != _last_sel_key:
+			_last_sel_key = sel_key
+			_smoothed_obj_pivot = _smoothed_obj_pivot.lerp(sel_pos, 1.0 - exp(-12.0 * dt))
+		else:
+			_smoothed_obj_pivot = _smoothed_obj_pivot.lerp(sel_pos, 1.0 - exp(-16.0 * dt))
+		pivot = _smoothed_obj_pivot
+	else:
+		_has_smoothed_pivot = false
+		_last_sel_key = 0
 
 	var old_basis := _cam_tx.basis
 	var new_basis := _compute_next_basis(old_basis, rx, ry, rz, dt, 1.0)
