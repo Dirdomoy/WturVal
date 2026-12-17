@@ -3,4 +3,5 @@ resolver = "2"
 members = [
     "crates/wturval-core",
     "crates/wturval-cli",
+    "crates/wturval-daemon",
 ]

@@ -1,0 +1,127 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use anyhow::Result;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIconBuilder};
+
+use crate::ipc::IpcCommand;
+
+fn build_tray_icon_rgba() -> Icon {
+    let size = 16usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32) - 7.5;
+            let dy = (y as f32) - 7.5;
+            let r = (dx * dx + dy * dy).sqrt();
+            let idx = (y * size + x) * 4;
+            if (4.2..=6.8).contains(&r) {
+                rgba[idx] = 56;
+                rgba[idx + 1] = 189;
+                rgba[idx + 2] = 248;
+                rgba[idx + 3] = 255;
+            } else if r < 4.2 {
+                rgba[idx] = 17;
+                rgba[idx + 1] = 24;
+                rgba[idx + 2] = 39;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    Icon::from_rgba(rgba, size as u32, size as u32).expect("valid 16x16 tray icon")
+}
+
+pub fn run_tray_loop(
+    config_path: &Path,
+    tx: Sender<IpcCommand>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
+    let menu = Menu::new();
+    let status_item = MenuItem::new("WturVal — Running", false, None);
+    let open_cfg_item = MenuItem::new("Open config.toml", true, None);
+    let reload_item = MenuItem::new("Reload config", true, None);
+    let toggle_led_item = MenuItem::new("Toggle LED ring", true, None);
+    let exit_item = MenuItem::new("Exit", true, None);
+
+    menu.append(&status_item)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&open_cfg_item)?;
+    menu.append(&reload_item)?;
+    menu.append(&toggle_led_item)?;
+    menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&exit_item)?;
+
+    let _tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(true)
+        .with_tooltip("WturVal — SpaceMouse Enterprise")
+        .with_icon(build_tray_icon_rgba())
+        .build()?;
+
+    let open_id = open_cfg_item.id().clone();
+    let reload_id = reload_item.id().clone();
+    let led_id = toggle_led_item.id().clone();
+    let exit_id = exit_item.id().clone();
+    let rx = MenuEvent::receiver();
+
+    while !shutdown.load(Ordering::Relaxed) {
+        pump_os_messages();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.id == exit_id {
+                shutdown.store(true, Ordering::Relaxed);
+                let _ = tx.send(IpcCommand::Shutdown);
+                return Ok(());
+            } else if ev.id == reload_id {
+                let _ = tx.send(IpcCommand::ReloadConfig);
+            } else if ev.id == led_id {
+                let _ = tx.send(IpcCommand::ToggleLed);
+            } else if ev.id == open_id {
+                open_in_shell(config_path);
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn pump_os_messages() {
+    use std::mem::zeroed;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+
+    unsafe {
+        let mut msg: MSG = zeroed();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn pump_os_messages() {}
+
+fn open_in_shell(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}

@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
@@ -417,7 +418,10 @@ pub fn render_grid(
         );
     }
 
-    // Convert RGBA pixmap to BGR565 with Silent PWM scaling.
+    Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+}
+
+fn pixmap_to_bgr565(pixmap: &Pixmap, soft_brightness: f32) -> Vec<u16> {
     let data = pixmap.data();
     let mut bgr565 = Vec::with_capacity(LCD_WIDTH * LCD_HEIGHT);
     for px in data.as_chunks::<4>().0 {
@@ -436,7 +440,85 @@ pub fn render_grid(
         };
         bgr565.push(scale_rgb_to_bgr565(r, g, b, soft_brightness));
     }
-    Ok(bgr565)
+    bgr565
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetLine {
+    pub author: Option<String>,
+    pub color: Option<String>,
+    pub text: String,
+}
+
+/// Renders a generic 640x150 text widget (for Twitch chat, OBS status, or custom feeds)
+/// with Silent PWM scaling.
+pub fn render_text_widget(
+    title: &str,
+    lines: &[WidgetLine],
+    soft_brightness: f32,
+) -> Result<Vec<u16>> {
+    let mut pixmap = Pixmap::new(LCD_WIDTH as u32, LCD_HEIGHT as u32)
+        .context("failed to allocate 640x150 pixmap")?;
+    pixmap.fill(Color::from_rgba8(0, 0, 0, 255));
+
+    let font_bytes = load_system_font_bytes();
+    let font = font_bytes
+        .as_deref()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
+
+    fill_rect(
+        &mut pixmap,
+        0.0,
+        0.0,
+        LCD_WIDTH as f32,
+        22.0,
+        Color::from_rgba8(16, 20, 30, 255),
+    );
+    fill_rect(
+        &mut pixmap,
+        0.0,
+        22.0,
+        LCD_WIDTH as f32,
+        1.0,
+        Color::from_rgba8(42, 48, 64, 255),
+    );
+    draw_text(
+        &mut pixmap,
+        font.as_ref(),
+        title,
+        8.0,
+        16.0,
+        14.0,
+        [147, 197, 253],
+    );
+
+    let max_rows = 5usize;
+    let start = lines.len().saturating_sub(max_rows);
+    let visible = &lines[start..];
+    let row_h = 23.0f32;
+    let mut baseline_y = 44.0f32;
+
+    for line in visible {
+        let mut x = 8.0f32;
+        if let Some(ref author) = line.author {
+            let prefix = format!("{author}: ");
+            let rgb = parse_hex_rgb(line.color.as_deref(), [96, 165, 250]);
+            draw_text(&mut pixmap, font.as_ref(), &prefix, x, baseline_y, 17.0, rgb);
+            x += measure_text_width(font.as_ref(), &prefix, 17.0);
+        }
+        draw_text(
+            &mut pixmap,
+            font.as_ref(),
+            &line.text,
+            x,
+            baseline_y,
+            17.0,
+            [242, 245, 250],
+        );
+        baseline_y += row_h;
+    }
+
+    Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
 }
 
 #[cfg(test)]
@@ -458,6 +540,27 @@ mod tests {
 
         let packets = encode_frame_packets(&bitmap).unwrap();
         assert_eq!(packets.len(), 1, "2x6 UI grid should compress into 1 packet");
+        assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
+    }
+
+    #[test]
+    fn test_render_text_widget_fits_single_packet() {
+        let lines = vec![
+            WidgetLine {
+                author: Some("dirdomoy".to_string()),
+                color: Some("#38BDF8".to_string()),
+                text: "Testing LCD Widget API".to_string(),
+            },
+            WidgetLine {
+                author: Some("viewer".to_string()),
+                color: Some("#F472B6".to_string()),
+                text: "Looks crisp at 50% Silent PWM!".to_string(),
+            },
+        ];
+        let bitmap = render_text_widget("Twitch Chat", &lines, 0.5).unwrap();
+        assert_eq!(bitmap.len(), LCD_PIXEL_COUNT);
+        let packets = encode_frame_packets(&bitmap).unwrap();
+        assert_eq!(packets.len(), 1);
         assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
     }
 }

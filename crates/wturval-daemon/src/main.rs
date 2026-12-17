@@ -1,0 +1,537 @@
+mod idle;
+mod input;
+mod ipc;
+mod tray;
+mod window;
+
+use std::net::UdpSocket;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use clap::Parser;
+use wturval_core::buttons::{ButtonActionEvent, ButtonTracker};
+use wturval_core::config::{Action, AppConfig, OutputMode};
+use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
+use wturval_core::hid::{HidController, HidEvent};
+use wturval_core::lcd::{image_to_bgr565_stretched, LcdDevice};
+use wturval_core::lcd_render::{
+    cells_from_layer, hud_status_from_profile, render_grid, render_text_widget, WidgetLine,
+};
+use wturval_core::pipeline::{AxisPipeline, AxisValues};
+
+use crate::idle::{IdleManager, IdlePhase, IdleTransition};
+use crate::input::InputEmulator;
+use crate::ipc::{spawn_ipc_server, DaemonStatusSnapshot, IpcCommand};
+
+#[derive(Parser)]
+#[command(name = "wturval-daemon", about = "Background daemon for WturVal SpaceMouse Enterprise")]
+struct Cli {
+    /// Path to TOML configuration file (created with starter profiles if missing)
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Local HTTP IPC / LCD Widget API port
+    #[arg(long, default_value_t = 38413)]
+    ipc_port: u16,
+    /// Run without system tray icon (foreground console mode)
+    #[arg(long)]
+    no_tray: bool,
+}
+
+fn default_config_path() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("WturVal").join("config.toml");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("wturval")
+            .join("config.toml");
+    }
+    PathBuf::from("wturval-config.toml")
+}
+
+#[derive(Debug, Clone)]
+enum DisplayOverride {
+    None,
+    TextWidget {
+        title: String,
+        lines: Vec<WidgetLine>,
+    },
+    Screensaver(PathBuf),
+}
+
+struct DaemonState {
+    config_path: PathBuf,
+    cfg: AppConfig,
+    active_process: Option<String>,
+    profile_idx: usize,
+    layer_idx: usize,
+    lock_rotation: bool,
+    lock_translation: bool,
+    dominant_axis: bool,
+    speed_step: usize,
+    led_on: bool,
+    soft_brightness: f32,
+    display_override: DisplayOverride,
+    last_axes: [f32; 6],
+}
+
+impl DaemonState {
+    fn new(config_path: PathBuf, cfg: AppConfig) -> Self {
+        let soft = cfg.lcd.soft_brightness.clamp(0.05, 1.0);
+        Self {
+            config_path,
+            cfg,
+            active_process: None,
+            profile_idx: 0,
+            layer_idx: 0,
+            lock_rotation: false,
+            lock_translation: false,
+            dominant_axis: false,
+            speed_step: 1, // [0.5, 1.0, 1.5, 2.0]
+            led_on: true,
+            soft_brightness: soft,
+            display_override: DisplayOverride::None,
+            last_axes: [0.0; 6],
+        }
+    }
+
+    fn speed_multiplier(&self) -> f32 {
+        const STEPS: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
+        STEPS[self.speed_step % STEPS.len()]
+    }
+
+    fn profile_mut_and_layer(&self) -> (&wturval_core::config::ProfileConfig, &wturval_core::config::LayerConfig) {
+        let profile = &self.cfg.profiles[self.profile_idx.min(self.cfg.profiles.len() - 1)];
+        let layer_idx = self.layer_idx.min(profile.layers.len().saturating_sub(1));
+        (profile, &profile.layers[layer_idx])
+    }
+
+    fn effective_axis_cfg(&self) -> wturval_core::pipeline::AxisConfig {
+        let (profile, _) = self.profile_mut_and_layer();
+        let mut axis = profile.axis.clone();
+        axis.lock_rotation |= self.lock_rotation;
+        axis.lock_translation |= self.lock_translation;
+        axis.dominant_axis |= self.dominant_axis;
+        axis.global_speed *= self.speed_multiplier();
+        axis
+    }
+
+    fn switch_profile_for_process(&mut self, proc_name: Option<&str>) -> bool {
+        let matched_name = self.cfg.match_profile(proc_name).name.clone();
+        let new_idx = self
+            .cfg
+            .profiles
+            .iter()
+            .position(|p| p.name == matched_name)
+            .unwrap_or(0);
+        if new_idx != self.profile_idx {
+            self.profile_idx = new_idx;
+            self.layer_idx = 0;
+            return true;
+        }
+        false
+    }
+
+    fn hw_backlight_percent(&self, sleeping: bool) -> u8 {
+        if sleeping {
+            0
+        } else if self.cfg.lcd.use_hw_pwm {
+            self.cfg.lcd.hw_brightness.min(100)
+        } else {
+            100
+        }
+    }
+
+    fn render_current_lcd(&self) -> Result<Vec<u16>> {
+        match &self.display_override {
+            DisplayOverride::TextWidget { title, lines } => {
+                render_text_widget(title, lines, self.soft_brightness)
+            }
+            DisplayOverride::Screensaver(path) => {
+                image_to_bgr565_stretched(path, self.soft_brightness)
+            }
+            DisplayOverride::None => {
+                let (profile, layer) = self.profile_mut_and_layer();
+                let mut status = hud_status_from_profile(profile, self.layer_idx, self.led_on);
+                let eff = self.effective_axis_cfg();
+                status.lock_rotation = eff.lock_rotation;
+                status.lock_translation = eff.lock_translation;
+                status.dominant_axis = eff.dominant_axis;
+                status.speed_label = format!("{:.1}x", eff.global_speed);
+                let cells = cells_from_layer(layer);
+                render_grid(&status, &cells, self.soft_brightness)
+            }
+        }
+    }
+}
+
+fn sync_snapshot(
+    snap: &Arc<Mutex<DaemonStatusSnapshot>>,
+    state: &DaemonState,
+    hid_connected: bool,
+    lcd_connected: bool,
+    idle_phase: IdlePhase,
+) {
+    if let Ok(mut g) = snap.lock() {
+        let (profile, layer) = state.profile_mut_and_layer();
+        let eff = state.effective_axis_cfg();
+        g.hid_connected = hid_connected;
+        g.lcd_connected = lcd_connected;
+        g.active_process = state.active_process.clone();
+        g.profile_name = profile.name.clone();
+        g.layer_name = layer.name.clone();
+        g.layer_index = state.layer_idx;
+        g.lock_rotation = eff.lock_rotation;
+        g.lock_translation = eff.lock_translation;
+        g.dominant_axis = eff.dominant_axis;
+        g.led_on = state.led_on;
+        g.soft_brightness = state.soft_brightness;
+        g.idle_phase = format!("{idle_phase:?}");
+        g.last_axes = state.last_axes;
+    }
+}
+
+fn send_udp_6dof(sock: &UdpSocket, port: u16, axes: AxisValues) {
+    let mut pkt = [0u8; 28];
+    pkt[0..4].copy_from_slice(b"WTV1");
+    for (i, val) in axes.as_array().into_iter().enumerate() {
+        let off = 4 + i * 4;
+        pkt[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    let _ = sock.send_to(&pkt, ("127.0.0.1", port));
+}
+
+fn apply_lcd_frame(
+    state: &DaemonState,
+    hid: Option<&HidController>,
+    lcd: &mut Option<LcdDevice>,
+    sleeping: bool,
+) {
+    if let Some(h) = hid {
+        let _ = h.set_lcd_brightness(state.hw_backlight_percent(sleeping));
+        let led_mask = if sleeping && state.cfg.lcd.idle_turn_off_led {
+            0x00
+        } else if state.led_on {
+            0x01
+        } else {
+            0x00
+        };
+        let _ = h.set_led(led_mask);
+    }
+    if sleeping {
+        return;
+    }
+    if lcd.is_none() {
+        *lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
+    }
+    if let Some(ref dev) = lcd {
+        if let Ok(bmp) = state.render_current_lcd() {
+            if dev.send_bitmap(&bmp).is_err() {
+                *lcd = None;
+            }
+        }
+    }
+}
+
+fn handle_action(
+    action: &Action,
+    state: &mut DaemonState,
+    input: &InputEmulator,
+    hid: Option<&HidController>,
+    lcd: &mut Option<LcdDevice>,
+) {
+    match action {
+        Action::None => {}
+        Action::NextLayer => {
+            let len = state.profile_mut_and_layer().0.layers.len().max(1);
+            state.layer_idx = (state.layer_idx + 1) % len;
+            state.display_override = DisplayOverride::None;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::SwitchLayer { index } => {
+            let len = state.profile_mut_and_layer().0.layers.len().max(1);
+            state.layer_idx = (*index).min(len - 1);
+            state.display_override = DisplayOverride::None;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::ToggleLockRotation => {
+            state.lock_rotation = !state.lock_rotation;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::ToggleLockTranslation => {
+            state.lock_translation = !state.lock_translation;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::ToggleDominantAxis => {
+            state.dominant_axis = !state.dominant_axis;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::ToggleLed => {
+            state.led_on = !state.led_on;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::CycleSpeed => {
+            state.speed_step = (state.speed_step + 1) % 4;
+            apply_lcd_frame(state, hid, lcd, false);
+        }
+        Action::OpenConfig => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &state.config_path.to_string_lossy()])
+                    .spawn();
+            }
+        }
+        other => input.execute_action(other),
+    }
+}
+
+fn run_daemon_loop(
+    config_path: PathBuf,
+    cfg: AppConfig,
+    snapshot: Arc<Mutex<DaemonStatusSnapshot>>,
+    rx: Receiver<IpcCommand>,
+    shutdown: Arc<AtomicBool>,
+) -> Result<()> {
+    let udp = UdpSocket::bind("127.0.0.1:0")?;
+    let mut state = DaemonState::new(config_path, cfg);
+    let pipeline = AxisPipeline::new();
+    let mut tracker = ButtonTracker::new(state.cfg.long_press_ms);
+    let mut input = InputEmulator::new();
+    let mut idle_mgr = IdleManager::new(Instant::now(), &state.cfg.screensaver);
+
+    let mut hid: Option<HidController> = None;
+    let mut lcd: Option<LcdDevice> = None;
+    let mut last_reconnect = Instant::now() - Duration::from_secs(5);
+    let mut last_window_poll = Instant::now() - Duration::from_secs(1);
+    let mut last_motion_step = Instant::now();
+
+    println!(
+        "wturval-daemon started (config: {})",
+        state.config_path.display()
+    );
+
+    while !shutdown.load(Ordering::Relaxed) {
+        let now = Instant::now();
+
+        // 1. Connect / reconnect USB HID & LCD
+        if hid.is_none() && last_reconnect.elapsed() >= Duration::from_secs(1) {
+            last_reconnect = now;
+            if let Ok(h) = HidController::open(&SPACEMOUSE_ENTERPRISE) {
+                println!("[HID] Connected.");
+                lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
+                apply_lcd_frame(&state, Some(&h), &mut lcd, false);
+                hid = Some(h);
+            }
+        }
+
+        // 2. Process IPC / tray commands
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                IpcCommand::ShowTextWidget { title, lines } => {
+                    state.display_override = DisplayOverride::TextWidget { title, lines };
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
+                IpcCommand::ClearWidget => {
+                    state.display_override = DisplayOverride::None;
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
+                IpcCommand::ReloadConfig => {
+                    if let Ok(new_cfg) = AppConfig::load_or_create(&state.config_path) {
+                        tracker.set_long_press_ms(new_cfg.long_press_ms);
+                        idle_mgr.reload_slides(&new_cfg.screensaver);
+                        state.soft_brightness = new_cfg.lcd.soft_brightness.clamp(0.05, 1.0);
+                        state.cfg = new_cfg;
+                        state.switch_profile_for_process(state.active_process.as_deref().map(|s| s.to_string()).as_deref());
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    }
+                }
+                IpcCommand::ToggleLed => {
+                    state.led_on = !state.led_on;
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
+                IpcCommand::NextLayer => {
+                    let len = state.profile_mut_and_layer().0.layers.len().max(1);
+                    state.layer_idx = (state.layer_idx + 1) % len;
+                    state.display_override = DisplayOverride::None;
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
+                IpcCommand::SetSoftBrightness(val) => {
+                    state.soft_brightness = val.clamp(0.05, 1.0);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
+                IpcCommand::Shutdown => {
+                    shutdown.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // 3. Poll foreground window every 150ms
+        if last_window_poll.elapsed() >= Duration::from_millis(150) {
+            last_window_poll = now;
+            let proc_name = window::active_process_name();
+            if proc_name != state.active_process {
+                state.active_process = proc_name.clone();
+                if state.switch_profile_for_process(proc_name.as_deref()) {
+                    input.reset_scroll();
+                    if matches!(state.display_override, DisplayOverride::None)
+                        && idle_mgr.phase() == IdlePhase::Active
+                    {
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    }
+                }
+            }
+        }
+
+        // 4. Read HID events
+        if let Some(ref h) = hid {
+            match h.read_event_timeout(15) {
+                Ok(Some(ev)) => {
+                    let mut user_active = false;
+                    match &ev {
+                        HidEvent::Motion {
+                            tx,
+                            ty,
+                            tz,
+                            rx,
+                            ry,
+                            rz,
+                        } => {
+                            let eff = state.effective_axis_cfg();
+                            let axes = pipeline.process(
+                                [*tx, *ty, *tz, *rx, *ry, *rz],
+                                &eff,
+                                SPACEMOUSE_ENTERPRISE.axis_range,
+                            );
+                            state.last_axes = axes.as_array();
+                            if !axes.is_zero() {
+                                user_active = true;
+                            }
+                            let dt = last_motion_step.elapsed().as_secs_f32();
+                            last_motion_step = Instant::now();
+                            match state.profile_mut_and_layer().0.output_mode {
+                                OutputMode::Native3d => send_udp_6dof(&udp, state.cfg.udp_port, axes),
+                                OutputMode::Emulate2d => input.emit_2d_motion(axes, dt),
+                                OutputMode::Disabled => {}
+                            }
+                        }
+                        HidEvent::ButtonShort { .. } | HidEvent::ButtonLong { .. } => {
+                            user_active = true;
+                        }
+                        _ => {}
+                    }
+
+                    if user_active
+                        && matches!(idle_mgr.on_activity(Instant::now()), IdleTransition::WakeUp)
+                    {
+                        if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
+                            state.display_override = DisplayOverride::None;
+                        }
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    }
+
+                    let actions = {
+                        let (_, layer) = state.profile_mut_and_layer();
+                        tracker.handle_hid_event(&ev, Instant::now(), |b: Button| {
+                            layer.bindings.get(&b).and_then(|bind| bind.long.as_ref()).is_some()
+                        })
+                    };
+                    for act_ev in actions {
+                        let bound = {
+                            let (_, layer) = state.profile_mut_and_layer();
+                            match act_ev {
+                                ButtonActionEvent::ShortPress(b) => {
+                                    layer.bindings.get(&b).and_then(|bind| bind.short.clone())
+                                }
+                                ButtonActionEvent::LongPress(b) => {
+                                    layer.bindings.get(&b).and_then(|bind| bind.long.clone())
+                                }
+                                _ => None,
+                            }
+                        };
+                        if let Some(a) = bound {
+                            handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("[HID] Disconnected ({e}).");
+                    hid = None;
+                    lcd = None;
+                }
+            }
+        } else {
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        // 5. Poll software Long Press timers & idle/screensaver/sleep transitions
+        for act_ev in tracker.poll_timeouts(Instant::now()) {
+            if let ButtonActionEvent::LongPress(b) = act_ev {
+                let bound = {
+                    let (_, layer) = state.profile_mut_and_layer();
+                    layer.bindings.get(&b).and_then(|bind| bind.long.clone())
+                };
+                if let Some(a) = bound {
+                    handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                }
+            }
+        }
+
+        match idle_mgr.tick(Instant::now(), &state.cfg.lcd, &state.cfg.screensaver) {
+            IdleTransition::ShowScreensaver(path) => {
+                state.display_override = DisplayOverride::Screensaver(path);
+                apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+            }
+            IdleTransition::EnterSleep { .. } => {
+                apply_lcd_frame(&state, hid.as_ref(), &mut lcd, true);
+            }
+            IdleTransition::WakeUp | IdleTransition::None => {}
+        }
+
+        sync_snapshot(
+            &snapshot,
+            &state,
+            hid.is_some(),
+            lcd.is_some(),
+            idle_mgr.phase(),
+        );
+    }
+
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let config_path = cli.config.unwrap_or_else(default_config_path);
+    let cfg = AppConfig::load_or_create(&config_path)?;
+
+    let snapshot = Arc::new(Mutex::new(DaemonStatusSnapshot::default()));
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<IpcCommand>();
+
+    let _ipc = spawn_ipc_server(cli.ipc_port, Arc::clone(&snapshot), tx.clone(), Arc::clone(&shutdown))?;
+    println!("IPC & LCD Widget API listening on http://127.0.0.1:{}", cli.ipc_port);
+
+    if cli.no_tray {
+        run_daemon_loop(config_path, cfg, snapshot, rx, shutdown)?;
+    } else {
+        let cfg_path_worker = config_path.clone();
+        let worker_shutdown = Arc::clone(&shutdown);
+        let worker = thread::spawn(move || {
+            if let Err(e) = run_daemon_loop(cfg_path_worker, cfg, snapshot, rx, worker_shutdown) {
+                eprintln!("Daemon worker error: {e}");
+            }
+        });
+        tray::run_tray_loop(&config_path, tx, shutdown)?;
+        let _ = worker.join();
+    }
+
+    Ok(())
+}
