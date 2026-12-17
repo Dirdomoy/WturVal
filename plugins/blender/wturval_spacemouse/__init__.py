@@ -6,15 +6,18 @@ import struct
 import time
 
 import bpy
+import gpu
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy_extras.view3d_utils import location_3d_to_region_2d
+from gpu_extras.batch import batch_for_shader
 from mathutils import Quaternion, Vector
 
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 3),
+    "version": (0, 3, 4),
     "blender": (4, 2, 0),
-    "location": "View3D > Sidebar (N) > View > WturVal",
+    "location": "View3D > Sidebar (N) > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
     "category": "3D View",
 }
@@ -24,6 +27,11 @@ PACKET_STRUCT = struct.Struct("<4s6f")
 WATCHDOG_TIMEOUT_SECS = 0.15
 MIN_REF_DIST = 0.5
 MAX_ORBIT_DIST = 1_000_000.0
+PIVOT_HOLD_SECS = 0.35
+PIVOT_FADE_SECS = 0.25
+_UNIT_CIRCLE: tuple[tuple[float, float], ...] = tuple(
+    (math.cos(i * math.tau / 16), math.sin(i * math.tau / 16)) for i in range(16)
+)
 
 _sock: socket.socket | None = None
 _bound_port: int | None = None
@@ -35,6 +43,9 @@ _surface_pivot: Vector | None = None
 _surface_pivot_dirty: bool = True
 _was_idle: bool = True
 _last_sel_signature: tuple[str, ...] = ()
+_draw_handler: object | None = None
+_active_pivot: Vector | None = None
+_last_active_nav_time: float = 0.0
 
 
 def _get_prefs() -> WturValPreferences | None:
@@ -169,8 +180,8 @@ def _resolve_pivot(
     prefs: WturValPreferences,
     eye: Vector,
     back: Vector,
-    is_rotating: bool,
-    is_translating: bool,
+    rot_mag: float,
+    trans_mag: float,
 ) -> tuple[Vector, bool]:
     global _surface_pivot, _surface_pivot_dirty, _last_sel_signature
 
@@ -187,7 +198,7 @@ def _resolve_pivot(
         _last_sel_signature = sel_sig
         _surface_pivot_dirty = True
 
-    if _was_idle or _surface_pivot_dirty or (is_translating and not is_rotating):
+    if _was_idle or _surface_pivot_dirty or (trans_mag >= 0.04 and trans_mag > rot_mag * 1.5):
         _surface_pivot = _raycast_viewport_center(eye, back)
         _surface_pivot_dirty = False
 
@@ -228,20 +239,84 @@ def _compute_rotation_delta(
     return Quaternion(omega / mag, mag * rot_scale)
 
 
+def _ring_tris(cx: float, cy: float, r_in: float, r_out: float) -> list[tuple[float, float, float]]:
+    verts: list[tuple[float, float, float]] = []
+    n = len(_UNIT_CIRCLE)
+    for i in range(n):
+        c0, s0 = _UNIT_CIRCLE[i]
+        c1, s1 = _UNIT_CIRCLE[(i + 1) % n]
+        ox0, oy0 = cx + c0 * r_out, cy + s0 * r_out
+        ox1, oy1 = cx + c1 * r_out, cy + s1 * r_out
+        if r_in <= 0.0:
+            verts.extend(((cx, cy, 0.0), (ox0, oy0, 0.0), (ox1, oy1, 0.0)))
+        else:
+            ix0, iy0 = cx + c0 * r_in, cy + s0 * r_in
+            ix1, iy1 = cx + c1 * r_in, cy + s1 * r_in
+            verts.extend(((ix0, iy0, 0.0), (ox0, oy0, 0.0), (ox1, oy1, 0.0)))
+            verts.extend(((ix0, iy0, 0.0), (ox1, oy1, 0.0), (ix1, iy1, 0.0)))
+    return verts
+
+
+def _draw_pivot_overlay() -> None:
+    prefs = _get_prefs()
+    if prefs is None or not prefs.show_pivot or _active_pivot is None:
+        return
+
+    elapsed = time.monotonic() - _last_active_nav_time
+    if elapsed < 0.0 or elapsed > PIVOT_HOLD_SECS + PIVOT_FADE_SECS:
+        return
+
+    alpha = 1.0 if elapsed <= PIVOT_HOLD_SECS else max(0.0, 1.0 - (elapsed - PIVOT_HOLD_SECS) / PIVOT_FADE_SECS)
+    region = getattr(bpy.context, "region", None)
+    rv3d = getattr(bpy.context, "region_data", None)
+    if region is None or rv3d is None:
+        return
+
+    pt = location_3d_to_region_2d(region, rv3d, _active_pivot)
+    if pt is None:
+        return
+
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    halo_verts = _ring_tris(pt.x, pt.y, 4.2, 8.8)
+    fg_verts = _ring_tris(pt.x, pt.y, 5.2, 7.6) + _ring_tris(pt.x, pt.y, 0.0, 2.3)
+    halo_batch = batch_for_shader(shader, "TRIS", {"pos": halo_verts})
+    fg_batch = batch_for_shader(shader, "TRIS", {"pos": fg_verts})
+
+    gpu.state.blend_set("ALPHA")
+    try:
+        shader.bind()
+        shader.uniform_float("color", (0.0, 0.0, 0.0, 0.45 * alpha))
+        halo_batch.draw(shader)
+        shader.uniform_float("color", (0.15, 0.78, 1.0, 0.92 * alpha))
+        fg_batch.draw(shader)
+    finally:
+        gpu.state.blend_set("NONE")
+
+
 def _apply_to_viewports(dt: float) -> None:
-    global _was_idle
+    global _was_idle, _active_pivot, _last_active_nav_time
     prefs = _get_prefs()
     if prefs is None:
         return
 
+    wm = getattr(bpy.context, "window_manager", None)
     tx, ty, tz, rx, ry, rz = _axes
-    is_translating = abs(tx) >= 1e-5 or abs(ty) >= 1e-5 or abs(tz) >= 1e-5
-    is_rotating = abs(rx) >= 1e-5 or abs(ry) >= 1e-5 or abs(rz) >= 1e-5
-    if not is_translating and not is_rotating:
+    trans_mag = math.sqrt(tx * tx + ty * ty + tz * tz)
+    rot_mag = math.sqrt(rx * rx + ry * ry + rz * rz)
+    if trans_mag < 1e-5 and rot_mag < 1e-5:
         _was_idle = True
+        if wm is not None and prefs.show_pivot and _active_pivot is not None:
+            elapsed = time.monotonic() - _last_active_nav_time
+            if 0.0 <= elapsed <= PIVOT_HOLD_SECS + PIVOT_FADE_SECS + 0.05:
+                for window in wm.windows:
+                    screen = window.screen
+                    if screen is None:
+                        continue
+                    for area in screen.areas:
+                        if area.type == "VIEW_3D":
+                            area.tag_redraw()
         return
 
-    wm = getattr(bpy.context, "window_manager", None)
     if wm is None:
         return
 
@@ -272,6 +347,7 @@ def _apply_to_viewports(dt: float) -> None:
             eye = rv3d.view_location + back * rv3d.view_distance
 
             if prefs.nav_mode == "FLY":
+                _active_pivot = None
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
                 eye += (
                     right * (tx * pan_sx)
@@ -282,6 +358,7 @@ def _apply_to_viewports(dt: float) -> None:
                 rv3d.view_rotation = new_rot
                 rv3d.view_location = eye - (new_rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
             elif prefs.nav_mode == "CAMERA":
+                _active_pivot = None
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
                 new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
@@ -302,7 +379,9 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
             else:
                 # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto Surface orbits geometry).
-                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs, eye, back, is_rotating, is_translating)
+                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs, eye, back, rot_mag, trans_mag)
+                _active_pivot = pivot.copy()
+                _last_active_nav_time = time.monotonic()
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
                 new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
@@ -380,6 +459,11 @@ class WturValPreferences(bpy.types.AddonPreferences):
         ],
         default="SURFACE",
     )
+    show_pivot: BoolProperty(
+        name="Show Pivot",
+        description="Display the active 3D rotation pivot point while navigating",
+        default=True,
+    )
     lock_horizon: BoolProperty(
         name="Lock Horizon",
         description="Keep horizon level instead of free 6DoF roll",
@@ -411,6 +495,7 @@ class WturValPreferences(bpy.types.AddonPreferences):
 def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> None:
     layout.prop(prefs, "nav_mode", expand=True)
     layout.prop(prefs, "pivot_mode")
+    layout.prop(prefs, "show_pivot")
     layout.prop(prefs, "lock_horizon")
     layout.prop(prefs, "move_speed")
     layout.prop(prefs, "rotate_speed")
@@ -448,7 +533,7 @@ class WTURVAL_OT_reconnect(bpy.types.Operator):
 class VIEW3D_PT_wturval(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "View"
+    bl_category = "WturVal"
     bl_label = "WturVal SpaceMouse"
 
     def draw(self, _context: object) -> None:
@@ -472,6 +557,7 @@ CLASSES = (
 
 
 def register() -> None:
+    global _draw_handler
     for cls in CLASSES:
         bpy.utils.register_class(cls)
 
@@ -480,17 +566,28 @@ def register() -> None:
         _set_native_ndof_enabled(False)
     _ensure_socket(prefs.udp_port if prefs else 38412)
 
+    if _draw_handler is None:
+        _draw_handler = bpy.types.SpaceView3D.draw_handler_add(
+            _draw_pivot_overlay, (), "WINDOW", "POST_PIXEL"
+        )
+
     if not bpy.app.timers.is_registered(_timer_tick):
         bpy.app.timers.register(_timer_tick, first_interval=0.008, persistent=True)
 
 
 def unregister() -> None:
-    global _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
+    global _draw_handler, _active_pivot, _last_active_nav_time, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
     if bpy.app.timers.is_registered(_timer_tick):
         bpy.app.timers.unregister(_timer_tick)
 
+    if _draw_handler is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw_handler, "WINDOW")
+        _draw_handler = None
+
     _close_socket()
     _set_native_ndof_enabled(True)
+    _active_pivot = None
+    _last_active_nav_time = 0.0
     _surface_pivot = None
     _surface_pivot_dirty = True
     _was_idle = True

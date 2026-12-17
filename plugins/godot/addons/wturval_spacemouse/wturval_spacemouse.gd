@@ -62,7 +62,7 @@ func _enter_tree() -> void:
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.2 (UDP %d — Waiting)" % DEFAULT_PORT
+	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.3 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -82,7 +82,7 @@ func _exit_tree() -> void:
 	if vp != null:
 		var cam := vp.get_camera_3d()
 		if cam != null:
-			RenderingServer.camera_set_transform(cam.get_camera_rid(), cam.global_transform)
+			_set_render_camera_tx(cam, cam.global_transform)
 	_owning_camera = false
 	_unwinding_roll = false
 	_unwind_roll = 0.0
@@ -149,6 +149,12 @@ func _request_viewport_redraw(viewport: SubViewport) -> void:
 		(parent as Control).queue_redraw()
 
 
+func _set_render_camera_tx(camera: Camera3D, tx: Transform3D) -> void:
+	# Flush pending Node3D transform notification first so SceneTree does not overwrite our RID later in the frame.
+	camera.force_update_transform()
+	RenderingServer.camera_set_transform(camera.get_camera_rid(), tx)
+
+
 func _godot_level_tx(tx: Transform3D) -> Transform3D:
 	var e := tx.basis.get_euler()
 	return Transform3D(Basis.from_euler(Vector3(e.x, e.y, 0.0)).orthonormalized(), tx.origin)
@@ -179,12 +185,12 @@ func _step_roll_unwind(viewport: SubViewport, camera: Camera3D, dt: float) -> vo
 	if absf(_unwind_roll) < 0.002:
 		_unwind_roll = 0.0
 		_unwinding_roll = false
-		RenderingServer.camera_set_transform(camera.get_camera_rid(), camera.global_transform)
+		_set_render_camera_tx(camera, camera.global_transform)
 		_request_viewport_redraw(viewport)
 		return
 	var live_tx := camera.global_transform
 	var rolled := Transform3D((live_tx.basis * Basis(Vector3.BACK, _unwind_roll)).orthonormalized(), live_tx.origin)
-	RenderingServer.camera_set_transform(camera.get_camera_rid(), rolled)
+	_set_render_camera_tx(camera, rolled)
 	_request_viewport_redraw(viewport)
 
 
@@ -216,7 +222,7 @@ func _process(delta: float) -> void:
 	if _is_axes_idle():
 		if _owning_camera:
 			if _rs_sync_frames > 0:
-				RenderingServer.camera_set_transform(camera.get_camera_rid(), _cam_tx)
+				_set_render_camera_tx(camera, _cam_tx)
 				_rs_sync_frames -= 1
 			if camera.global_basis.is_equal_approx(_cam_tx.basis):
 				_owning_camera = false
@@ -246,7 +252,7 @@ func _process(delta: float) -> void:
 
 	var godot_tx := _godot_level_tx(_cam_tx)
 	camera.global_transform = godot_tx
-	RenderingServer.camera_set_transform(camera.get_camera_rid(), _cam_tx)
+	_set_render_camera_tx(camera, _cam_tx)
 	_rs_sync_frames = 2
 	_expected_origin = godot_tx.origin
 	_expected_back = godot_tx.basis.z.normalized()
@@ -288,7 +294,7 @@ func _poll_packets() -> void:
 		if not _logged_first_packet:
 			_logged_first_packet = true
 			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.2 (UDP %d — Active)" % DEFAULT_PORT
+				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.3 (UDP %d — Active)" % DEFAULT_PORT
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
