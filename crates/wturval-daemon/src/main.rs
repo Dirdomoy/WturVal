@@ -415,8 +415,12 @@ fn run_daemon_loop(
                             }
                             let dt = last_motion_step.elapsed().as_secs_f32();
                             last_motion_step = Instant::now();
-                            match state.profile_mut_and_layer().0.output_mode {
-                                OutputMode::Native3d => send_udp_6dof(&udp, state.cfg.udp_port, axes),
+                            let profile = state.profile_mut_and_layer().0;
+                            match profile.output_mode {
+                                OutputMode::Native3d => {
+                                    let port = profile.effective_udp_port(state.cfg.udp_port);
+                                    send_udp_6dof(&udp, port, axes);
+                                }
                                 OutputMode::Emulate2d => input.emit_2d_motion(axes, dt),
                                 OutputMode::Disabled => {}
                             }

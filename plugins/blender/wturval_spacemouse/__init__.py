@@ -12,7 +12,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > View > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -118,6 +118,34 @@ def _poll_udp(now: float) -> None:
         _axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
+def _rotate_quat(
+    rot: Quaternion,
+    rx: float,
+    ry: float,
+    rz: float,
+    rot_scale: float,
+    lock_horizon: bool,
+    sign: float,
+) -> Quaternion:
+    if abs(rz) > 1e-5:
+        if lock_horizon:
+            q_yaw = Quaternion(Vector((0.0, 0.0, 1.0)), sign * rz * rot_scale)
+        else:
+            q_yaw = Quaternion(rot @ Vector((0.0, 1.0, 0.0)), sign * rz * rot_scale)
+        rot = q_yaw @ rot
+
+    if abs(rx) > 1e-5:
+        q_pitch = Quaternion(rot @ Vector((1.0, 0.0, 0.0)), -sign * rx * rot_scale)
+        rot = q_pitch @ rot
+
+    if not lock_horizon and abs(ry) > 1e-5:
+        q_roll = Quaternion(rot @ Vector((0.0, 0.0, 1.0)), sign * ry * rot_scale)
+        rot = q_roll @ rot
+
+    rot.normalize()
+    return rot
+
+
 def _apply_to_viewports(dt: float) -> None:
     prefs = _get_prefs()
     if prefs is None:
@@ -132,9 +160,8 @@ def _apply_to_viewports(dt: float) -> None:
         return
 
     move_scale = prefs.move_speed * dt
-    rot_scale = prefs.rotate_speed * 2.2 * dt
+    rot_scale = prefs.rotate_speed * 5.0 * dt
     zoom_sign = -1.0 if prefs.invert_zoom else 1.0
-    zoom_factor = math.exp(-ty * zoom_sign * prefs.zoom_speed * 1.8 * dt)
 
     for window in wm.windows:
         screen = window.screen
@@ -157,44 +184,25 @@ def _apply_to_viewports(dt: float) -> None:
 
             if prefs.nav_mode == "FLY":
                 eye = rv3d.view_location + back * rv3d.view_distance
-                eye += (right * tx + up * tz - back * (ty * zoom_sign)) * (max(rv3d.view_distance, 0.5) * 0.45 * move_scale)
-                rot = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon)
+                eye += (right * tx - up * tz - back * (ty * zoom_sign)) * (max(rv3d.view_distance, 0.5) * 1.6 * move_scale)
+                rot = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, -1.0)
                 rv3d.view_rotation = rot
                 rv3d.view_location = eye - (rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
-            else:
-                pan_step = max(rv3d.view_distance, 0.1) * 0.45 * move_scale
-                rv3d.view_location += (right * tx + up * tz) * pan_step
+            elif prefs.nav_mode == "CAMERA":
+                pan_step = max(rv3d.view_distance, 0.1) * 1.6 * move_scale
+                rv3d.view_location += (right * tx - up * tz) * pan_step
+                zoom_factor = math.exp(-ty * zoom_sign * prefs.zoom_speed * 3.5 * dt)
                 rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.01), 1_000_000.0)
-                rv3d.view_rotation = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon)
+                rv3d.view_rotation = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, -1.0)
+            else:
+                # OBJECT mode (matches 3DxWare / Plasticity: puck behaves like holding the model).
+                pan_step = max(rv3d.view_distance, 0.1) * 1.6 * move_scale
+                rv3d.view_location += (-right * tx + up * tz) * pan_step
+                zoom_factor = math.exp(ty * zoom_sign * prefs.zoom_speed * 3.5 * dt)
+                rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.01), 1_000_000.0)
+                rv3d.view_rotation = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, 1.0)
 
             area.tag_redraw()
-
-
-def _rotate_quat(
-    rot: Quaternion,
-    rx: float,
-    ry: float,
-    rz: float,
-    rot_scale: float,
-    lock_horizon: bool,
-) -> Quaternion:
-    if abs(rz) > 1e-5:
-        if lock_horizon:
-            q_yaw = Quaternion(Vector((0.0, 0.0, 1.0)), -rz * rot_scale)
-        else:
-            q_yaw = Quaternion(rot @ Vector((0.0, 1.0, 0.0)), -rz * rot_scale)
-        rot = q_yaw @ rot
-
-    if abs(rx) > 1e-5:
-        q_pitch = Quaternion(rot @ Vector((1.0, 0.0, 0.0)), rx * rot_scale)
-        rot = q_pitch @ rot
-
-    if not lock_horizon and abs(ry) > 1e-5:
-        q_roll = Quaternion(rot @ Vector((0.0, 0.0, 1.0)), -ry * rot_scale)
-        rot = q_roll @ rot
-
-    rot.normalize()
-    return rot
 
 
 def _timer_tick() -> float:
@@ -217,7 +225,7 @@ class WturValPreferences(bpy.types.AddonPreferences):
 
     udp_port: IntProperty(
         name="UDP Port",
-        description="Local UDP port matching wturval-daemon udp_port",
+        description="Local UDP port matching wturval-daemon Blender profile",
         default=38412,
         min=1024,
         max=65535,
@@ -225,15 +233,16 @@ class WturValPreferences(bpy.types.AddonPreferences):
     nav_mode: EnumProperty(
         name="Navigation Mode",
         items=[
-            ("ORBIT", "Orbit", "Orbit around view pivot with proportional zoom"),
+            ("OBJECT", "Object", "Puck moves the model in front of you (3DxWare / Plasticity style)"),
+            ("CAMERA", "Camera", "Puck orbits the camera directly"),
             ("FLY", "Fly", "Fly camera freely through the 3D scene"),
         ],
-        default="ORBIT",
+        default="OBJECT",
     )
     lock_horizon: BoolProperty(
         name="Lock Horizon",
-        description="Keep horizon level (turntable yaw) instead of rolling the camera",
-        default=True,
+        description="Keep horizon level instead of free 6DoF roll",
+        default=False,
     )
     move_speed: FloatProperty(name="Move Speed", default=1.0, min=0.05, max=10.0)
     rotate_speed: FloatProperty(name="Rotate Speed", default=1.0, min=0.05, max=10.0)

@@ -133,8 +133,21 @@ pub struct ProfileConfig {
     /// Executable names (case-insensitive, e.g. `Plasticity.exe`). Empty = Desktop fallback.
     pub process_names: Vec<String>,
     pub output_mode: OutputMode,
+    pub udp_port: Option<u16>,
     pub axis: AxisConfig,
     pub layers: Vec<LayerConfig>,
+}
+
+impl ProfileConfig {
+    pub fn effective_udp_port(&self, default_port: u16) -> u16 {
+        if let Some(p) = self.udp_port {
+            return p;
+        }
+        if self.name.eq_ignore_ascii_case("godot") {
+            return 38414;
+        }
+        default_port
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +198,7 @@ impl AppConfig {
             name: "Desktop".to_string(),
             process_names: vec![],
             output_mode: OutputMode::Emulate2d,
+            udp_port: None,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "2D / System".to_string(),
@@ -227,6 +241,7 @@ impl AppConfig {
             name: "Plasticity".to_string(),
             process_names: vec!["Plasticity.exe".to_string(), "Plasticity".to_string()],
             output_mode: OutputMode::Native3d,
+            udp_port: None,
             axis: AxisConfig::default(),
             layers: vec![
                 LayerConfig {
@@ -282,6 +297,7 @@ impl AppConfig {
             name: "Nomad Sculpt".to_string(),
             process_names: vec!["Nomad.exe".to_string(), "Nomad Sculpt".to_string()],
             output_mode: OutputMode::Native3d,
+            udp_port: None,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "Sculpt".to_string(),
@@ -307,6 +323,7 @@ impl AppConfig {
             name: "Blender".to_string(),
             process_names: vec!["blender.exe".to_string(), "Blender".to_string()],
             output_mode: OutputMode::Native3d,
+            udp_port: None,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "Viewport".to_string(),
@@ -336,6 +353,7 @@ impl AppConfig {
                 "godot.exe".to_string(),
             ],
             output_mode: OutputMode::Native3d,
+            udp_port: Some(38414),
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "3D Editor".to_string(),
@@ -421,13 +439,13 @@ mod tests {
 
         assert_eq!(parsed.match_profile(Some("Plasticity.exe")).name, "Plasticity");
         assert_eq!(parsed.match_profile(Some("Nomad.exe")).name, "Nomad Sculpt");
-        assert_eq!(parsed.match_profile(Some("blender.exe")).name, "Blender");
-        assert_eq!(
-            parsed
-                .match_profile(Some("Godot_v4.3-stable_win64.exe"))
-                .name,
-            "Godot"
-        );
+        let b_prof = parsed.match_profile(Some("blender.exe"));
+        assert_eq!(b_prof.name, "Blender");
+        assert_eq!(b_prof.effective_udp_port(parsed.udp_port), 38412);
+
+        let g_prof = parsed.match_profile(Some("Godot_v4.3-stable_win64.exe"));
+        assert_eq!(g_prof.name, "Godot");
+        assert_eq!(g_prof.effective_udp_port(parsed.udp_port), 38414);
         assert_eq!(parsed.match_profile(Some("notepad.exe")).name, "Desktop");
         assert_eq!(parsed.match_profile(None).name, "Desktop");
     }

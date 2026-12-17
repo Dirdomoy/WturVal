@@ -3,18 +3,19 @@ extends EditorPlugin
 
 const PACKET_MAGIC := "WTV1"
 const PACKET_SIZE := 28
-const DEFAULT_PORT := 38412
+const DEFAULT_PORT := 38414
 const WATCHDOG_TIMEOUT_MS := 150
 
-enum NavMode { ORBIT, FLY }
+enum NavMode { OBJECT, FLY }
 
 var _udp := PacketPeerUDP.new()
 var _listening := false
-var _nav_mode: NavMode = NavMode.ORBIT
-var _lock_horizon := true
-var _move_speed := 1.0
-var _rotate_speed := 2.2
-var _zoom_speed := 1.8
+var _logged_first_packet := false
+var _nav_mode: NavMode = NavMode.OBJECT
+var _lock_horizon := false
+var _move_speed := 1.6
+var _rotate_speed := 5.0
+var _zoom_speed := 3.5
 var _orbit_distance := 5.0
 
 var _axes := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -29,7 +30,7 @@ func _enter_tree() -> void:
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "Toggle WturVal SpaceMouse mode (Orbit / Fly)"
+	_mode_btn.tooltip_text = "Toggle WturVal SpaceMouse mode (Object / Fly)"
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -59,12 +60,14 @@ func _exit_tree() -> void:
 func _start_udp(port: int) -> void:
 	var err := _udp.bind(port, "127.0.0.1")
 	_listening = (err == OK)
-	if not _listening:
-		push_warning("WturVal SpaceMouse: failed to bind UDP 127.0.0.1:%d (err=%d)" % [port, err])
+	if _listening:
+		print("[WturVal] Listening on UDP 127.0.0.1:%d" % port)
+	else:
+		push_warning("[WturVal] Failed to bind UDP 127.0.0.1:%d (err=%d)" % [port, err])
 
 
 func _on_toggle_mode() -> void:
-	_nav_mode = NavMode.FLY if _nav_mode == NavMode.ORBIT else NavMode.ORBIT
+	_nav_mode = NavMode.FLY if _nav_mode == NavMode.OBJECT else NavMode.OBJECT
 	_update_mode_button()
 
 
@@ -74,7 +77,7 @@ func _on_toggle_horizon(pressed: bool) -> void:
 
 func _update_mode_button() -> void:
 	if _mode_btn:
-		_mode_btn.text = "SM: Orbit" if _nav_mode == NavMode.ORBIT else "SM: Fly"
+		_mode_btn.text = "SM: Object" if _nav_mode == NavMode.OBJECT else "SM: Fly"
 
 
 func _process(delta: float) -> void:
@@ -83,7 +86,6 @@ func _process(delta: float) -> void:
 
 	_poll_packets()
 
-	# Skip while the user manipulates the viewport with mouse buttons to avoid fighting Godot's camera state.
 	if Input.get_mouse_button_mask() != 0:
 		return
 
@@ -108,7 +110,7 @@ func _process(delta: float) -> void:
 	if _nav_mode == NavMode.FLY:
 		_apply_fly(camera, tx, ty, tz, rx, ry, rz, dt)
 	else:
-		_apply_orbit(camera, tx, ty, tz, rx, ry, rz, dt)
+		_apply_object(camera, tx, ty, tz, rx, ry, rz, dt)
 
 
 func _poll_packets() -> void:
@@ -121,30 +123,30 @@ func _poll_packets() -> void:
 			continue
 		if pkt.slice(0, 4).get_string_from_ascii() != PACKET_MAGIC:
 			continue
-		var sp := StreamPeerBuffer.new()
-		sp.big_endian = false
-		sp.data_array = pkt.slice(4, PACKET_SIZE)
 		for i in range(6):
-			_axes[i] = sp.get_float()
+			_axes[i] = pkt.decode_float(4 + i * 4)
 		got_packet = true
 
 	if got_packet:
 		_last_packet_ms = now_ms
+		if not _logged_first_packet:
+			_logged_first_packet = true
+			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
 			_axes[i] = 0.0
 
 
-func _build_rot_basis(camera: Camera3D, rx: float, ry: float, rz: float, dt: float) -> Basis:
+func _build_rot_basis(camera: Camera3D, rx: float, ry: float, rz: float, dt: float, sign: float) -> Basis:
 	var rot := Basis.IDENTITY
 	var step := _rotate_speed * dt
 	if absf(rz) > 1e-5:
 		var yaw_axis := Vector3.UP if _lock_horizon else camera.global_basis.y
-		rot = Basis(yaw_axis.normalized(), -rz * step) * rot
+		rot = Basis(yaw_axis.normalized(), sign * rz * step) * rot
 	if absf(rx) > 1e-5:
-		rot = Basis(camera.global_basis.x.normalized(), rx * step) * rot
+		rot = Basis(camera.global_basis.x.normalized(), sign * rx * step) * rot
 	if not _lock_horizon and absf(ry) > 1e-5:
-		rot = Basis(camera.global_basis.z.normalized(), -ry * step) * rot
+		rot = Basis(camera.global_basis.z.normalized(), sign * ry * step) * rot
 	return rot
 
 
@@ -158,15 +160,16 @@ func _selected_pivot(camera: Camera3D) -> Vector3:
 	return camera.global_position + forward * _orbit_distance
 
 
-func _apply_orbit(camera: Camera3D, tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
+func _apply_object(camera: Camera3D, tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
 	var pivot := _selected_pivot(camera)
-	var offset := camera.global_position - pivot
+	var cam_tx := camera.global_transform
+	var offset := cam_tx.origin - pivot
 	_orbit_distance = clampf(offset.length(), 0.1, 5000.0)
 
-	var pan := (camera.global_basis.x * tx + camera.global_basis.y * tz) * (_orbit_distance * 0.45 * _move_speed * dt)
+	var pan := (-cam_tx.basis.x * tx + cam_tx.basis.y * tz) * (_orbit_distance * _move_speed * dt)
 	pivot += pan
 
-	var zoom_scale := exp(-ty * _zoom_speed * dt)
+	var zoom_scale := exp(ty * _zoom_speed * dt)
 	offset *= zoom_scale
 	if offset.length() < 0.05:
 		offset = offset.normalized() * 0.05
@@ -174,13 +177,16 @@ func _apply_orbit(camera: Camera3D, tx: float, ty: float, tz: float, rx: float, 
 		offset = offset.normalized() * 5000.0
 	_orbit_distance = offset.length()
 
-	var rot := _build_rot_basis(camera, rx, ry, rz, dt)
-	camera.global_basis = (rot * camera.global_basis).orthonormalized()
-	camera.global_position = pivot + rot * offset
+	var rot := _build_rot_basis(camera, rx, ry, rz, dt, 1.0)
+	cam_tx.basis = (rot * cam_tx.basis).orthonormalized()
+	cam_tx.origin = pivot + rot * offset
+	camera.global_transform = cam_tx
 
 
 func _apply_fly(camera: Camera3D, tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
-	var move := (camera.global_basis.x * tx + camera.global_basis.y * tz + camera.global_basis.z * (-ty)) * (_orbit_distance * 0.45 * _move_speed * dt)
-	camera.global_position += move
-	var rot := _build_rot_basis(camera, rx, ry, rz, dt)
-	camera.global_basis = (rot * camera.global_basis).orthonormalized()
+	var cam_tx := camera.global_transform
+	var move := (cam_tx.basis.x * tx - cam_tx.basis.y * tz + cam_tx.basis.z * (-ty)) * (_orbit_distance * _move_speed * dt)
+	cam_tx.origin += move
+	var rot := _build_rot_basis(camera, rx, ry, rz, dt, -1.0)
+	cam_tx.basis = (rot * cam_tx.basis).orthonormalized()
+	camera.global_transform = cam_tx
