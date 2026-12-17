@@ -7,7 +7,23 @@ const DEFAULT_PORT := 38414
 const WATCHDOG_TIMEOUT_MS := 150
 const MIN_REF_DIST := 0.5
 const MAX_ORBIT_DIST := 5000.0
-const ROLL_UNWIND_RATE := 10.0
+const ROLL_UNWIND_RATE := 8.0
+const NAV_MOUSE_MASK := MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE
+const NAV_MOUSE_BUTTONS := [
+	MOUSE_BUTTON_RIGHT,
+	MOUSE_BUTTON_MIDDLE,
+	MOUSE_BUTTON_WHEEL_UP,
+	MOUSE_BUTTON_WHEEL_DOWN,
+]
+const NAV_VIEW_KEYS := [
+	KEY_F,
+	KEY_O,
+	KEY_KP_1,
+	KEY_KP_3,
+	KEY_KP_5,
+	KEY_KP_7,
+	KEY_KP_9,
+]
 
 enum NavMode { OBJECT, FLY }
 
@@ -30,6 +46,7 @@ var _expected_back := Vector3.BACK
 var _unwinding_roll := false
 var _unwind_roll := 0.0
 var _release_requested := false
+var _rs_sync_frames := 0
 
 var _axes := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 var _last_packet_ms := 0
@@ -39,13 +56,13 @@ var _horizon_btn: Button
 
 
 func _enter_tree() -> void:
-	# Run after Node3DEditorViewport::_notification(PROCESS) so full 6DoF / roll is not overwritten before render.
+	# Run after Node3DEditorViewport::_notification(PROCESS) so full 6DoF / roll renders cleanly.
 	process_priority = 1000
 	_start_udp(DEFAULT_PORT)
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.1 (UDP %d — Waiting)" % DEFAULT_PORT
+	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.2 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -61,10 +78,16 @@ func _enter_tree() -> void:
 
 
 func _exit_tree() -> void:
+	var vp := EditorInterface.get_editor_viewport_3d(0)
+	if vp != null:
+		var cam := vp.get_camera_3d()
+		if cam != null:
+			RenderingServer.camera_set_transform(cam.get_camera_rid(), cam.global_transform)
 	_owning_camera = false
 	_unwinding_roll = false
 	_unwind_roll = 0.0
 	_release_requested = false
+	_rs_sync_frames = 0
 	if _mode_btn:
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
 		_mode_btn.queue_free()
@@ -111,17 +134,32 @@ func _is_axes_idle() -> bool:
 
 
 func _external_camera_changed(camera: Camera3D) -> bool:
-	# Node3DEditorViewport::_sync_cursor_from_transform strips roll but preserves origin and basis.z.
 	return (
 		camera.global_position.distance_to(_expected_origin) > 0.01
 		or camera.global_basis.z.normalized().dot(_expected_back) < 0.998
 	)
 
 
+func _request_viewport_redraw(viewport: SubViewport) -> void:
+	# Keep editor rendering smoothly even when Low Processor Usage Mode is enabled.
+	if _mode_btn:
+		_mode_btn.queue_redraw()
+	var parent := viewport.get_parent()
+	if parent is Control:
+		(parent as Control).queue_redraw()
+
+
+func _godot_level_tx(tx: Transform3D) -> Transform3D:
+	var e := tx.basis.get_euler()
+	return Transform3D(Basis.from_euler(Vector3(e.x, e.y, 0.0)).orthonormalized(), tx.origin)
+
+
 func _input(event: InputEvent) -> void:
 	if not _owning_camera or not _is_axes_idle():
 		return
-	if event is InputEventMouseButton or (event is InputEventKey and event.pressed and not event.echo):
+	if event is InputEventMouseButton and event.pressed and event.button_index in NAV_MOUSE_BUTTONS:
+		_release_requested = true
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in NAV_VIEW_KEYS:
 		_release_requested = true
 
 
@@ -130,21 +168,24 @@ func _start_roll_unwind(camera: Camera3D) -> void:
 	var roll := atan2(_cam_tx.basis.x.dot(live_basis.y), _cam_tx.basis.x.dot(live_basis.x))
 	_owning_camera = false
 	_release_requested = false
+	_rs_sync_frames = 0
 	if absf(roll) > 0.005:
 		_unwind_roll = roll
 		_unwinding_roll = true
 
 
-func _step_roll_unwind(camera: Camera3D, dt: float) -> void:
+func _step_roll_unwind(viewport: SubViewport, camera: Camera3D, dt: float) -> void:
 	_unwind_roll = lerpf(_unwind_roll, 0.0, 1.0 - exp(-ROLL_UNWIND_RATE * dt))
 	if absf(_unwind_roll) < 0.002:
 		_unwind_roll = 0.0
 		_unwinding_roll = false
+		RenderingServer.camera_set_transform(camera.get_camera_rid(), camera.global_transform)
+		_request_viewport_redraw(viewport)
 		return
-	# Apply residual roll only on the rendering RID so View3DController never detects an external move.
 	var live_tx := camera.global_transform
 	var rolled := Transform3D((live_tx.basis * Basis(Vector3.BACK, _unwind_roll)).orthonormalized(), live_tx.origin)
 	RenderingServer.camera_set_transform(camera.get_camera_rid(), rolled)
+	_request_viewport_redraw(viewport)
 
 
 func _process(delta: float) -> void:
@@ -161,12 +202,12 @@ func _process(delta: float) -> void:
 	if camera == null:
 		return
 
-	if Input.get_mouse_button_mask() != 0 or _release_requested:
+	if (Input.get_mouse_button_mask() & NAV_MOUSE_MASK) != 0 or _release_requested:
 		if _owning_camera:
 			_start_roll_unwind(camera)
 		_release_requested = false
 		if _unwinding_roll:
-			_step_roll_unwind(camera, dt)
+			_step_roll_unwind(viewport, camera, dt)
 		return
 
 	if _owning_camera and _external_camera_changed(camera):
@@ -174,12 +215,13 @@ func _process(delta: float) -> void:
 
 	if _is_axes_idle():
 		if _owning_camera:
-			if not camera.global_basis.is_equal_approx(_cam_tx.basis):
-				camera.global_transform = _cam_tx
-			else:
+			if _rs_sync_frames > 0:
+				RenderingServer.camera_set_transform(camera.get_camera_rid(), _cam_tx)
+				_rs_sync_frames -= 1
+			if camera.global_basis.is_equal_approx(_cam_tx.basis):
 				_owning_camera = false
 		elif _unwinding_roll:
-			_step_roll_unwind(camera, dt)
+			_step_roll_unwind(viewport, camera, dt)
 		return
 
 	if not _owning_camera:
@@ -202,21 +244,25 @@ func _process(delta: float) -> void:
 	else:
 		_apply_object(tx, ty, tz, rx, ry, rz, dt)
 
-	camera.global_transform = _cam_tx
-	_expected_origin = _cam_tx.origin
-	_expected_back = _cam_tx.basis.z.normalized()
+	var godot_tx := _godot_level_tx(_cam_tx)
+	camera.global_transform = godot_tx
+	RenderingServer.camera_set_transform(camera.get_camera_rid(), _cam_tx)
+	_rs_sync_frames = 2
+	_expected_origin = godot_tx.origin
+	_expected_back = godot_tx.basis.z.normalized()
+	if not godot_tx.basis.is_equal_approx(_cam_tx.basis):
+		_request_viewport_redraw(viewport)
 
 
 func _begin_camera_ownership(start_tx: Transform3D) -> void:
 	_cam_tx = start_tx
 	_cam_tx.basis = _cam_tx.basis.orthonormalized()
 	var back := _cam_tx.basis.z.normalized()
-	_view_dist = 5.0
 	var sel_pos := _selected_center()
 	if sel_pos.is_finite():
-		var d := _cam_tx.origin.distance_to(sel_pos)
-		if d >= MIN_REF_DIST and d <= MAX_ORBIT_DIST:
-			_view_dist = d
+		_view_dist = clampf(_cam_tx.origin.distance_to(sel_pos), MIN_REF_DIST, MAX_ORBIT_DIST)
+	else:
+		_view_dist = _estimate_scene_distance(_cam_tx.origin, -back)
 	_view_loc = _cam_tx.origin - back * _view_dist
 	_expected_origin = _cam_tx.origin
 	_expected_back = back
@@ -242,11 +288,19 @@ func _poll_packets() -> void:
 		if not _logged_first_packet:
 			_logged_first_packet = true
 			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.1 (UDP %d — Active)" % DEFAULT_PORT
+				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.2 (UDP %d — Active)" % DEFAULT_PORT
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
 			_axes[i] = 0.0
+
+
+func _node_visual_center(node: Node3D) -> Vector3:
+	if node is VisualInstance3D:
+		var aabb := (node as VisualInstance3D).get_aabb()
+		if aabb.size.length_squared() > 1e-6:
+			return node.global_transform * aabb.get_center()
+	return node.global_position
 
 
 func _selected_center() -> Vector3:
@@ -257,11 +311,42 @@ func _selected_center() -> Vector3:
 	var count := 0
 	for node in sel.get_selected_nodes():
 		if node is Node3D:
-			acc += (node as Node3D).global_position
+			acc += _node_visual_center(node as Node3D)
 			count += 1
 	if count > 0:
 		return acc / float(count)
 	return Vector3.INF
+
+
+func _estimate_scene_distance(eye: Vector3, forward: Vector3) -> float:
+	var root := EditorInterface.get_edited_scene_root()
+	var best_front := INF
+	var best_any := INF
+	if root != null:
+		var stack: Array[Node] = [root]
+		var visited := 0
+		while not stack.is_empty() and visited < 256:
+			var n: Node = stack.pop_back()
+			visited += 1
+			if n is Node3D and not (n as Node3D).is_visible_in_tree():
+				continue
+			if n is VisualInstance3D:
+				var c := _node_visual_center(n as Node3D)
+				var to_c := c - eye
+				var d := to_c.length()
+				if d < best_any:
+					best_any = d
+				if to_c.dot(forward) > 0.0 and d < best_front:
+					best_front = d
+			for child in n.get_children():
+				stack.push_back(child)
+	if is_finite(best_front):
+		return clampf(best_front, MIN_REF_DIST, MAX_ORBIT_DIST)
+	if is_finite(best_any):
+		return clampf(best_any, MIN_REF_DIST, MAX_ORBIT_DIST)
+	if eye.length() > MIN_REF_DIST:
+		return clampf(eye.length(), MIN_REF_DIST, MAX_ORBIT_DIST)
+	return 5.0
 
 
 func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: float, mode_sign: float) -> Basis:

@@ -12,7 +12,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 2),
+    "version": (0, 3, 3),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > View > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -30,7 +30,11 @@ _bound_port: int | None = None
 _axes: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 _last_packet_time: float = 0.0
 _last_tick_time: float = 0.0
-_disabled_ndof_items: list[tuple[object, bool]] = []
+_disabled_ndof_items: list[tuple[str, int]] = []
+_surface_pivot: Vector | None = None
+_surface_pivot_dirty: bool = True
+_was_idle: bool = True
+_last_sel_signature: tuple[str, ...] = ()
 
 
 def _get_prefs() -> WturValPreferences | None:
@@ -51,15 +55,16 @@ def _set_native_ndof_enabled(enable: bool) -> None:
         _disabled_ndof_items.clear()
         for km in kc.keymaps:
             for kmi in km.keymap_items:
-                if kmi.idname.startswith("view3d.ndof_") or "NDOF" in kmi.type:
-                    _disabled_ndof_items.append((kmi, kmi.active))
+                if kmi.active and (kmi.idname.startswith("view3d.ndof_") or "NDOF" in kmi.type):
+                    _disabled_ndof_items.append((km.name, kmi.id))
                     kmi.active = False
     else:
-        for kmi, prev_active in _disabled_ndof_items:
-            try:
-                kmi.active = prev_active
-            except ReferenceError:
-                pass
+        for km_name, kmi_id in _disabled_ndof_items:
+            km = kc.keymaps.get(km_name)
+            if km is not None:
+                kmi = km.keymap_items.from_id(kmi_id)
+                if kmi is not None:
+                    kmi.active = True
         _disabled_ndof_items.clear()
 
 
@@ -129,22 +134,68 @@ def _object_world_center(obj: bpy.types.Object) -> Vector:
     return obj.matrix_world.translation.copy()
 
 
-def _resolve_pivot(rv3d: bpy.types.RegionView3D, prefs: WturValPreferences) -> tuple[Vector, bool]:
-    if not prefs.auto_pivot:
-        return rv3d.view_location.copy(), False
-
+def _selected_bbox_center() -> Vector | None:
     selected = getattr(bpy.context, "selected_objects", None) or []
     if selected:
         acc = Vector((0.0, 0.0, 0.0))
         for obj in selected:
             acc += _object_world_center(obj)
-        return acc / float(len(selected)), True
+        return acc / float(len(selected))
 
     active = getattr(bpy.context, "active_object", None)
     if active is not None:
-        return _object_world_center(active), True
+        return _object_world_center(active)
 
-    return rv3d.view_location.copy(), False
+    return None
+
+
+def _raycast_viewport_center(eye: Vector, back: Vector) -> Vector | None:
+    scene = getattr(bpy.context, "scene", None)
+    if scene is None:
+        return None
+    try:
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        forward = -back.normalized()
+        hit, loc, _norm, _idx, _obj, _mat = scene.ray_cast(
+            depsgraph, eye + forward * 0.02, forward, distance=10000.0
+        )
+        return loc.copy() if hit else None
+    except RuntimeError:
+        return None
+
+
+def _resolve_pivot(
+    rv3d: bpy.types.RegionView3D,
+    prefs: WturValPreferences,
+    eye: Vector,
+    back: Vector,
+    is_rotating: bool,
+    is_translating: bool,
+) -> tuple[Vector, bool]:
+    global _surface_pivot, _surface_pivot_dirty, _last_sel_signature
+
+    if prefs.pivot_mode == "VIEW":
+        return rv3d.view_location.copy(), False
+
+    if prefs.pivot_mode == "OBJECT":
+        center = _selected_bbox_center()
+        return (center, True) if center is not None else (rv3d.view_location.copy(), False)
+
+    sel_objs = getattr(bpy.context, "selected_objects", None) or []
+    sel_sig = tuple(o.name for o in sel_objs)
+    if sel_sig != _last_sel_signature:
+        _last_sel_signature = sel_sig
+        _surface_pivot_dirty = True
+
+    if _was_idle or _surface_pivot_dirty or (is_translating and not is_rotating):
+        _surface_pivot = _raycast_viewport_center(eye, back)
+        _surface_pivot_dirty = False
+
+    if _surface_pivot is not None:
+        return _surface_pivot.copy(), True
+
+    center = _selected_bbox_center()
+    return (center, True) if center is not None else (rv3d.view_location.copy(), False)
 
 
 def _compute_rotation_delta(
@@ -178,12 +229,16 @@ def _compute_rotation_delta(
 
 
 def _apply_to_viewports(dt: float) -> None:
+    global _was_idle
     prefs = _get_prefs()
     if prefs is None:
         return
 
     tx, ty, tz, rx, ry, rz = _axes
-    if abs(tx) < 1e-5 and abs(ty) < 1e-5 and abs(tz) < 1e-5 and abs(rx) < 1e-5 and abs(ry) < 1e-5 and abs(rz) < 1e-5:
+    is_translating = abs(tx) >= 1e-5 or abs(ty) >= 1e-5 or abs(tz) >= 1e-5
+    is_rotating = abs(rx) >= 1e-5 or abs(ry) >= 1e-5 or abs(rz) >= 1e-5
+    if not is_translating and not is_rotating:
+        _was_idle = True
         return
 
     wm = getattr(bpy.context, "window_manager", None)
@@ -246,8 +301,8 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_rotation = new_rot
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
             else:
-                # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto-Pivot orbits selection).
-                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs)
+                # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto Surface orbits geometry).
+                pivot, has_obj_pivot = _resolve_pivot(rv3d, prefs, eye, back, is_rotating, is_translating)
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
                 new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
@@ -278,6 +333,8 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
 
             area.tag_redraw()
+
+    _was_idle = False
 
 
 def _timer_tick() -> float:
@@ -314,10 +371,14 @@ class WturValPreferences(bpy.types.AddonPreferences):
         ],
         default="OBJECT",
     )
-    auto_pivot: BoolProperty(
-        name="Auto Pivot",
-        description="Orbit around the selected object center (like Plasticity / 3DxWare)",
-        default=True,
+    pivot_mode: EnumProperty(
+        name="Pivot Mode",
+        items=[
+            ("SURFACE", "Auto Surface", "Orbit the geometry surface at viewport center (like 3DxWare), falling back to selected object"),
+            ("OBJECT", "Object Center", "Orbit the bounding-box center of the selected object"),
+            ("VIEW", "View Center", "Orbit Blender's viewport focus point"),
+        ],
+        default="SURFACE",
     )
     lock_horizon: BoolProperty(
         name="Lock Horizon",
@@ -349,7 +410,7 @@ class WturValPreferences(bpy.types.AddonPreferences):
 
 def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> None:
     layout.prop(prefs, "nav_mode", expand=True)
-    layout.prop(prefs, "auto_pivot")
+    layout.prop(prefs, "pivot_mode")
     layout.prop(prefs, "lock_horizon")
     layout.prop(prefs, "move_speed")
     layout.prop(prefs, "rotate_speed")
@@ -424,11 +485,16 @@ def register() -> None:
 
 
 def unregister() -> None:
+    global _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
     if bpy.app.timers.is_registered(_timer_tick):
         bpy.app.timers.unregister(_timer_tick)
 
     _close_socket()
     _set_native_ndof_enabled(True)
+    _surface_pivot = None
+    _surface_pivot_dirty = True
+    _was_idle = True
+    _last_sel_signature = ()
 
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
