@@ -12,7 +12,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 2, 0),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > View > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -118,32 +118,61 @@ def _poll_udp(now: float) -> None:
         _axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def _rotate_quat(
+def _object_world_center(obj: bpy.types.Object) -> Vector:
+    if hasattr(obj, "bound_box") and obj.bound_box:
+        acc = Vector((0.0, 0.0, 0.0))
+        for corner in obj.bound_box:
+            acc += obj.matrix_world @ Vector(corner)
+        return acc / 8.0
+    return obj.matrix_world.translation.copy()
+
+
+def _resolve_pivot(rv3d: bpy.types.RegionView3D, prefs: WturValPreferences) -> Vector:
+    if not prefs.auto_pivot:
+        return rv3d.view_location.copy()
+
+    selected = getattr(bpy.context, "selected_objects", None) or []
+    if selected:
+        acc = Vector((0.0, 0.0, 0.0))
+        for obj in selected:
+            acc += _object_world_center(obj)
+        return acc / float(len(selected))
+
+    active = getattr(bpy.context, "active_object", None)
+    if active is not None:
+        return _object_world_center(active)
+
+    return rv3d.view_location.copy()
+
+
+def _compute_rotation_delta(
     rot: Quaternion,
     rx: float,
     ry: float,
     rz: float,
     rot_scale: float,
-    lock_horizon: bool,
-    sign: float,
+    prefs: WturValPreferences,
+    mode_sign: float,
 ) -> Quaternion:
-    if abs(rz) > 1e-5:
-        if lock_horizon:
-            q_yaw = Quaternion(Vector((0.0, 0.0, 1.0)), sign * rz * rot_scale)
-        else:
-            q_yaw = Quaternion(rot @ Vector((0.0, 1.0, 0.0)), sign * rz * rot_scale)
-        rot = q_yaw @ rot
+    right = rot @ Vector((1.0, 0.0, 0.0))
+    up = rot @ Vector((0.0, 1.0, 0.0))
+    back = rot @ Vector((0.0, 0.0, 1.0))
+    yaw_axis = Vector((0.0, 0.0, 1.0)) if prefs.lock_horizon else up
 
-    if abs(rx) > 1e-5:
-        q_pitch = Quaternion(rot @ Vector((1.0, 0.0, 0.0)), -sign * rx * rot_scale)
-        rot = q_pitch @ rot
+    sx = -1.0 if prefs.invert_rot_x else 1.0
+    sy = -1.0 if prefs.invert_rot_y else 1.0
+    sz = -1.0 if prefs.invert_rot_z else 1.0
 
-    if not lock_horizon and abs(ry) > 1e-5:
-        q_roll = Quaternion(rot @ Vector((0.0, 0.0, 1.0)), sign * ry * rot_scale)
-        rot = q_roll @ rot
+    # OBJECT mode (mode_sign = +1.0): wx = -rx, wy = +rz, wz = -ry.
+    wx = (-rx) * mode_sign * sx
+    wy = rz * mode_sign * sy
+    wz = 0.0 if prefs.lock_horizon else (-ry) * mode_sign * sz
 
-    rot.normalize()
-    return rot
+    omega = right * wx + yaw_axis * wy + back * wz
+    mag = omega.length
+    if mag < 1e-6:
+        return Quaternion((1.0, 0.0, 0.0, 0.0))
+    return Quaternion(omega / mag, mag * rot_scale)
 
 
 def _apply_to_viewports(dt: float) -> None:
@@ -161,7 +190,9 @@ def _apply_to_viewports(dt: float) -> None:
 
     move_scale = prefs.move_speed * dt
     rot_scale = prefs.rotate_speed * 5.0 * dt
-    zoom_sign = -1.0 if prefs.invert_zoom else 1.0
+    pan_sx = -1.0 if prefs.invert_pan_x else 1.0
+    pan_sy = -1.0 if prefs.invert_pan_y else 1.0
+    pan_sz = -1.0 if prefs.invert_pan_z else 1.0
 
     for window in wm.windows:
         screen = window.screen
@@ -183,24 +214,39 @@ def _apply_to_viewports(dt: float) -> None:
             back = rot @ Vector((0.0, 0.0, 1.0))
 
             if prefs.nav_mode == "FLY":
+                q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
                 eye = rv3d.view_location + back * rv3d.view_distance
-                eye += (right * tx - up * tz - back * (ty * zoom_sign)) * (max(rv3d.view_distance, 0.5) * 1.6 * move_scale)
-                rot = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, -1.0)
-                rv3d.view_rotation = rot
-                rv3d.view_location = eye - (rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
+                eye += (
+                    right * (tx * pan_sx)
+                    + up * (tz * pan_sz)
+                    + back * (ty * pan_sy)
+                ) * (max(rv3d.view_distance, 0.5) * 1.6 * move_scale)
+                new_rot = q_delta @ rot
+                new_rot.normalize()
+                rv3d.view_rotation = new_rot
+                rv3d.view_location = eye - (new_rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
             elif prefs.nav_mode == "CAMERA":
+                q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
                 pan_step = max(rv3d.view_distance, 0.1) * 1.6 * move_scale
-                rv3d.view_location += (right * tx - up * tz) * pan_step
-                zoom_factor = math.exp(-ty * zoom_sign * prefs.zoom_speed * 3.5 * dt)
+                rv3d.view_location += (right * (tx * pan_sx) + up * (tz * pan_sz)) * pan_step
+                zoom_factor = math.exp(ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.01), 1_000_000.0)
-                rv3d.view_rotation = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, -1.0)
+                new_rot = q_delta @ rot
+                new_rot.normalize()
+                rv3d.view_rotation = new_rot
             else:
-                # OBJECT mode (matches 3DxWare / Plasticity: puck behaves like holding the model).
+                # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto-Pivot orbits selection).
+                pivot = _resolve_pivot(rv3d, prefs)
+                q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
                 pan_step = max(rv3d.view_distance, 0.1) * 1.6 * move_scale
-                rv3d.view_location += (-right * tx + up * tz) * pan_step
-                zoom_factor = math.exp(ty * zoom_sign * prefs.zoom_speed * 3.5 * dt)
+                pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * pan_step
+                rotated_loc = pivot + (q_delta @ (rv3d.view_location - pivot)) + pan_delta
+                rv3d.view_location = rotated_loc
+                zoom_factor = math.exp(-ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.01), 1_000_000.0)
-                rv3d.view_rotation = _rotate_quat(rot, rx, ry, rz, rot_scale, prefs.lock_horizon, 1.0)
+                new_rot = q_delta @ rot
+                new_rot.normalize()
+                rv3d.view_rotation = new_rot
 
             area.tag_redraw()
 
@@ -239,15 +285,28 @@ class WturValPreferences(bpy.types.AddonPreferences):
         ],
         default="OBJECT",
     )
+    auto_pivot: BoolProperty(
+        name="Auto Pivot",
+        description="Orbit around the selected object center (like Plasticity / 3DxWare)",
+        default=True,
+    )
     lock_horizon: BoolProperty(
         name="Lock Horizon",
         description="Keep horizon level instead of free 6DoF roll",
         default=False,
     )
-    move_speed: FloatProperty(name="Move Speed", default=1.0, min=0.05, max=10.0)
+    move_speed: FloatProperty(name="Pan Speed", default=1.0, min=0.05, max=10.0)
     rotate_speed: FloatProperty(name="Rotate Speed", default=1.0, min=0.05, max=10.0)
     zoom_speed: FloatProperty(name="Zoom Speed", default=1.0, min=0.05, max=10.0)
-    invert_zoom: BoolProperty(name="Invert Zoom", default=False)
+
+    invert_rot_x: BoolProperty(name="X", description="Invert Pitch (Rx)", default=False)
+    invert_rot_y: BoolProperty(name="Y", description="Invert Yaw (Rz / screen Y)", default=False)
+    invert_rot_z: BoolProperty(name="Z", description="Invert Roll (Ry / screen Z)", default=False)
+
+    invert_pan_x: BoolProperty(name="X", description="Invert Pan X", default=False)
+    invert_pan_y: BoolProperty(name="Y", description="Invert Zoom / Depth", default=False)
+    invert_pan_z: BoolProperty(name="Z", description="Invert Pan Up/Down", default=False)
+
     disable_native_ndof: BoolProperty(
         name="Disable Native Blender NDOF",
         description="Disable built-in Raw Input NDOF bindings to prevent double camera motion",
@@ -256,15 +315,31 @@ class WturValPreferences(bpy.types.AddonPreferences):
     )
 
     def draw(self, _context: object) -> None:
-        layout = self.layout
-        layout.prop(self, "udp_port")
-        layout.prop(self, "nav_mode")
-        layout.prop(self, "lock_horizon")
-        layout.prop(self, "move_speed")
-        layout.prop(self, "rotate_speed")
-        layout.prop(self, "zoom_speed")
-        layout.prop(self, "invert_zoom")
-        layout.prop(self, "disable_native_ndof")
+        _draw_settings(self.layout, self)
+
+
+def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> None:
+    layout.prop(prefs, "nav_mode", expand=True)
+    layout.prop(prefs, "auto_pivot")
+    layout.prop(prefs, "lock_horizon")
+    layout.prop(prefs, "move_speed")
+    layout.prop(prefs, "rotate_speed")
+    layout.prop(prefs, "zoom_speed")
+
+    layout.label(text="Invert Axis (Rotation):")
+    row = layout.row(align=True)
+    row.prop(prefs, "invert_rot_x", toggle=True)
+    row.prop(prefs, "invert_rot_y", toggle=True)
+    row.prop(prefs, "invert_rot_z", toggle=True)
+
+    layout.label(text="Invert Pan / Zoom:")
+    row = layout.row(align=True)
+    row.prop(prefs, "invert_pan_x", toggle=True)
+    row.prop(prefs, "invert_pan_y", toggle=True)
+    row.prop(prefs, "invert_pan_z", toggle=True)
+
+    layout.prop(prefs, "udp_port")
+    layout.prop(prefs, "disable_native_ndof")
 
 
 class WTURVAL_OT_reconnect(bpy.types.Operator):
@@ -295,13 +370,7 @@ class VIEW3D_PT_wturval(bpy.types.Panel):
 
         status = f"UDP 127.0.0.1:{_bound_port}" if _sock is not None else "UDP Disconnected"
         layout.label(text=status, icon="LINKED" if _sock is not None else "UNLINKED")
-        layout.prop(prefs, "nav_mode", expand=True)
-        layout.prop(prefs, "lock_horizon")
-        layout.prop(prefs, "move_speed")
-        layout.prop(prefs, "rotate_speed")
-        layout.prop(prefs, "zoom_speed")
-        layout.prop(prefs, "invert_zoom")
-        layout.prop(prefs, "disable_native_ndof")
+        _draw_settings(layout, prefs)
         layout.operator("wturval.reconnect", icon="FILE_REFRESH")
 
 
