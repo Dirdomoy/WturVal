@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "wturval_spacemouse"
+version = "0.1.0"
+name = "WturVal SpaceMouse"
+tagline = "Smooth 6DoF viewport navigation from WturVal daemon over local UDP"
+maintainer = "WturVal <https://github.com/Dirdomoy/WturVal>"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+
+[permissions]
+network = "Listen on local UDP 127.0.0.1 for 6DoF motion packets from WturVal daemon"

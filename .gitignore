@@ -1,4 +1,6 @@
 /target
 /test_assets
+__pycache__/
+*.pyc
 **/*.rs.bk
 .DS_Store
