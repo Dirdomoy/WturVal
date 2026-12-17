@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use wturval_core::config::AppConfig;
 use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
 use wturval_core::hid::{list_known_hid_devices, HidController, HidEvent};
 use wturval_core::lcd::{
     encode_frame_packets, image_to_bgr565_stretched, list_known_usb_devices, LcdDevice,
 };
+use wturval_core::lcd_render::{cells_from_layer, hud_status_from_profile, render_grid};
 
 #[derive(Parser)]
 #[command(name = "wturval-cli", about = "Stage 1 CLI PoC for WturVal SpaceMouse driver")]
@@ -27,6 +29,9 @@ enum Commands {
         /// Also print raw hex for Motion reports (noisy)
         #[arg(long)]
         verbose_motion: bool,
+        /// Show duplicate 0x03 bitmask reports and raw hex bytes
+        #[arg(long)]
+        raw: bool,
         /// Optional image to display and automatically restore on USB hot-plug (also enables LED + 100% HW brightness)
         #[arg(long)]
         lcd_image: Option<PathBuf>,
@@ -64,6 +69,18 @@ enum Commands {
         img1: PathBuf,
         /// Second image (color + Silent PWM brightness test)
         img2: PathBuf,
+    },
+    /// Render and display the 2x6 Stage 2 LCD UI grid for a starter profile
+    LcdGridTest {
+        /// Profile name (Plasticity, Nomad Sculpt, Blender, Godot, Desktop)
+        #[arg(long, default_value = "Plasticity")]
+        profile: String,
+        /// Silent PWM software brightness multiplier (0.0..=1.0)
+        #[arg(long, default_value_t = 0.5)]
+        soft_brightness: f32,
+        /// Dry-run: encode and print packet sizes without opening USB LCD
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -143,6 +160,7 @@ fn restore_lcd_and_led(controller: &HidController, bitmap: &[u16]) {
 
 fn cmd_hid_dump(
     verbose_motion: bool,
+    show_raw: bool,
     lcd_image: Option<PathBuf>,
     soft_brightness: f32,
 ) -> Result<()> {
@@ -198,11 +216,13 @@ fn cmd_hid_dump(
                         }
                     }
                     HidEvent::ButtonsMask { mask, raw } => {
-                        println!(
-                            "[BTN 0x03] mask=0x{mask:08X} bits={:?} raw=[{}]",
-                            active_bits(mask),
-                            format_hex(&raw)
-                        );
+                        if show_raw {
+                            println!(
+                                "[BTN 0x03] mask=0x{mask:08X} bits={:?} raw=[{}]",
+                                active_bits(mask),
+                                format_hex(&raw)
+                            );
+                        }
                     }
                     HidEvent::ButtonShort { codes, raw } => {
                         let names: Vec<String> = codes
@@ -212,11 +232,15 @@ fn cmd_hid_dump(
                                 None => format!("Unknown (0x{c:02X})"),
                             })
                             .collect();
-                        println!(
-                            "[BTN 0x1C SHORT] buttons=[{}] raw=[{}]",
-                            names.join(", "),
-                            format_hex(&raw)
-                        );
+                        if show_raw {
+                            println!(
+                                "[BTN 0x1C SHORT] buttons=[{}] raw=[{}]",
+                                names.join(", "),
+                                format_hex(&raw)
+                            );
+                        } else if !names.is_empty() {
+                            println!("[BTN] {}", names.join(", "));
+                        }
                     }
                     HidEvent::ButtonLong { codes, raw } => {
                         let names: Vec<String> = codes
@@ -229,11 +253,15 @@ fn cmd_hid_dump(
                                 None => format!("Unknown (0x{c:02X})"),
                             })
                             .collect();
-                        println!(
-                            "[BTN 0x1D LONG ] buttons=[{}] raw=[{}]",
-                            names.join(", "),
-                            format_hex(&raw)
-                        );
+                        if show_raw {
+                            println!(
+                                "[BTN 0x1D LONG ] buttons=[{}] raw=[{}]",
+                                names.join(", "),
+                                format_hex(&raw)
+                            );
+                        } else if !names.is_empty() {
+                            println!("[BTN LONG] {}", names.join(", "));
+                        }
                     }
                     HidEvent::Unknown { report_id, raw } => {
                         println!(
@@ -347,15 +375,60 @@ fn cmd_lcd_demo(img1: &Path, img2: &Path) -> Result<()> {
     Ok(())
 }
 
+fn cmd_lcd_grid_test(profile_name: &str, soft_brightness: f32, dry_run: bool) -> Result<()> {
+    let cfg = AppConfig::default_starter();
+    let needle = profile_name.to_ascii_lowercase();
+    let profile = cfg
+        .profiles
+        .iter()
+        .find(|p| p.name.to_ascii_lowercase() == needle)
+        .unwrap_or_else(|| cfg.match_profile(Some(profile_name)));
+    let layer = profile
+        .layers
+        .first()
+        .context("profile has no layers")?;
+    let status = hud_status_from_profile(profile, 0, true);
+    let cells = cells_from_layer(layer);
+    let bitmap = render_grid(&status, &cells, soft_brightness)?;
+
+    if dry_run {
+        let packets = encode_frame_packets(&bitmap)?;
+        let sizes: Vec<usize> = packets.iter().map(|p| p.len()).collect();
+        println!(
+            "[DRY-RUN] Grid '{}' (soft={:.2}): {} packet(s), sizes={:?}",
+            profile.name,
+            soft_brightness,
+            sizes.len(),
+            sizes
+        );
+        return Ok(());
+    }
+
+    let hid = HidController::open(&SPACEMOUSE_ENTERPRISE)?;
+    hid.set_led(0x01)?;
+    hid.set_lcd_brightness(100)?;
+    let lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE)?;
+    let sizes = lcd.send_bitmap(&bitmap)?;
+    println!(
+        "Sent 2x6 grid '{}' (HW=100%, soft={:.2}) in {} packet(s), sizes={:?}",
+        profile.name,
+        soft_brightness,
+        sizes.len(),
+        sizes
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Commands::Info => cmd_info(),
         Commands::HidDump {
             verbose_motion,
+            raw,
             lcd_image,
             soft_brightness,
-        } => cmd_hid_dump(verbose_motion, lcd_image, soft_brightness),
+        } => cmd_hid_dump(verbose_motion, raw, lcd_image, soft_brightness),
         Commands::Led { state } => cmd_led(&state),
         Commands::Brightness { percent } => cmd_brightness(percent),
         Commands::LcdImage {
@@ -365,5 +438,10 @@ fn main() -> Result<()> {
             dry_run,
         } => send_image(&path, hw_brightness, soft_brightness, dry_run),
         Commands::LcdDemo { img1, img2 } => cmd_lcd_demo(&img1, &img2),
+        Commands::LcdGridTest {
+            profile,
+            soft_brightness,
+            dry_run,
+        } => cmd_lcd_grid_test(&profile, soft_brightness, dry_run),
     }
 }

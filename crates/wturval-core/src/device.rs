@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceId {
     pub vid: u16,
@@ -43,7 +45,8 @@ pub const SPACEMOUSE_ENTERPRISE: DeviceProfile = DeviceProfile {
     }),
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Button {
     Key1,
     Key2,
@@ -79,6 +82,21 @@ pub enum Button {
 }
 
 impl Button {
+    pub const ALL_FUNCTION_KEYS: [Self; 12] = [
+        Self::Key1,
+        Self::Key2,
+        Self::Key3,
+        Self::Key4,
+        Self::Key5,
+        Self::Key6,
+        Self::Key7,
+        Self::Key8,
+        Self::Key9,
+        Self::Key10,
+        Self::Key11,
+        Self::Key12,
+    ];
+
     /// Maps a SpaceMouse Enterprise `ReportID 0x1C` / `0x1D` code to a physical button.
     pub const fn from_enterprise_code(code: u8) -> Option<Self> {
         match code {
