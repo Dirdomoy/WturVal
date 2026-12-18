@@ -5,10 +5,15 @@ const PACKET_MAGIC := "WTV1"
 const PACKET_SIZE := 28
 const DEFAULT_PORT := 38414
 const WATCHDOG_TIMEOUT_MS := 150
+const SETTINGS_FILE_NAME := "wturval_spacemouse.cfg"
 const MIN_REF_DIST := 0.5
 const FREE_SPACE_MIN_DIST := 4.0
 const MAX_ORBIT_DIST := 5000.0
 const ROLL_UNWIND_RATE := 8.0
+const BASE_PAN_SPEED := 2.0
+const BASE_FLY_FWD_SPEED := 2.4
+const BASE_ROTATE_SPEED := 5.0
+const BASE_ZOOM_SPEED := 3.5
 const NAV_MOUSE_MASK := MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE
 const NAV_MOUSE_BUTTONS := [
 	MOUSE_BUTTON_RIGHT,
@@ -44,9 +49,12 @@ var _listening := false
 var _logged_first_packet := false
 var _nav_mode: NavMode = NavMode.AUTO
 var _lock_horizon := false
-var _move_speed := 1.6
-var _rotate_speed := 5.0
-var _zoom_speed := 3.5
+var _mode_cfg: Dictionary = {
+	"object": _default_profile_cfg("object"),
+	"fly": _default_profile_cfg("fly"),
+}
+var _editing_profile := "object"
+var _updating_ui := false
 
 var _owning_camera := false
 var _cam_tx := Transform3D.IDENTITY
@@ -81,30 +89,163 @@ var _lmb_sel_transforms: Dictionary = {}
 var _axes := PackedFloat32Array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 var _last_packet_ms := 0
 
+var _toolbar_box: HBoxContainer
 var _mode_btn: Button
 var _horizon_btn: Button
+var _settings_btn: Button
+var _settings_popup: PopupPanel
+var _tab_obj_btn: Button
+var _tab_fly_btn: Button
+var _profile_hint_lbl: Label
+var _zoom_lbl: Label
+var _slider_rows: Dictionary = {}
+var _inv_rot_btns: Dictionary = {}
+var _inv_pan_btns: Dictionary = {}
+
+
+static func _default_profile_cfg(profile: String) -> Dictionary:
+	return {
+		"pan_speed": 1.0,
+		"pan_accel": 2.4 if profile == "fly" else 1.8,
+		"zoom_speed": 1.0,
+		"rotate_speed": 1.0,
+		"inv_rot_x": false,
+		"inv_rot_y": false,
+		"inv_rot_z": false,
+		"inv_pan_x": false,
+		"inv_pan_y": false,
+		"inv_pan_z": false,
+	}
+
+
+func _settings_path() -> String:
+	var paths := EditorInterface.get_editor_paths()
+	if paths != null:
+		return paths.get_config_dir().path_join(SETTINGS_FILE_NAME)
+	return "user://" + SETTINGS_FILE_NAME
+
+
+func _load_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(_settings_path()) != OK:
+		return
+	var saved_mode := int(cfg.get_value("general", "nav_mode", int(_nav_mode)))
+	_nav_mode = clampi(saved_mode, int(NavMode.AUTO), int(NavMode.FLY)) as NavMode
+	_lock_horizon = bool(cfg.get_value("general", "lock_horizon", _lock_horizon))
+	for profile_key in ["object", "fly"]:
+		var profile: String = profile_key
+		var defaults := _default_profile_cfg(profile)
+		var out: Dictionary = {}
+		for k in ["pan_speed", "zoom_speed", "rotate_speed"]:
+			out[k] = clampf(float(cfg.get_value(profile, k, defaults[k])), 0.1, 5.0)
+		out["pan_accel"] = clampf(float(cfg.get_value(profile, "pan_accel", defaults["pan_accel"])), 0.0, 5.0)
+		for k in ["inv_rot_x", "inv_rot_y", "inv_rot_z", "inv_pan_x", "inv_pan_y", "inv_pan_z"]:
+			out[k] = bool(cfg.get_value(profile, k, defaults[k]))
+		_mode_cfg[profile] = out
+
+
+func _save_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("general", "nav_mode", int(_nav_mode))
+	cfg.set_value("general", "lock_horizon", _lock_horizon)
+	for profile_key in ["object", "fly"]:
+		var profile: String = profile_key
+		var pcfg: Dictionary = _mode_cfg[profile]
+		for k in pcfg.keys():
+			cfg.set_value(profile, str(k), pcfg[k])
+	cfg.save(_settings_path())
+
+
+func _editor_accent_color() -> Color:
+	var th := EditorInterface.get_editor_theme()
+	if th != null and th.has_color("accent_color", "Editor"):
+		return th.get_color("accent_color", "Editor")
+	return Color(0.26, 0.58, 0.98)
+
+
+func _editor_icon(icon_name: String) -> Texture2D:
+	var th := EditorInterface.get_editor_theme()
+	if th != null and th.has_icon(icon_name, "EditorIcons"):
+		return th.get_icon(icon_name, "EditorIcons")
+	return null
+
+
+func _apply_pill_toggle_style(btn: Button, active: bool) -> void:
+	var accent := _editor_accent_color()
+	var norm := StyleBoxFlat.new()
+	norm.set_corner_radius_all(4)
+	norm.set_border_width_all(1)
+	norm.content_margin_left = 8
+	norm.content_margin_right = 8
+	norm.content_margin_top = 3
+	norm.content_margin_bottom = 3
+
+	var hov := norm.duplicate() as StyleBoxFlat
+	if active:
+		norm.bg_color = Color(accent.r, accent.g, accent.b, 0.24)
+		norm.border_color = Color(accent.r, accent.g, accent.b, 0.85)
+		hov.bg_color = Color(accent.r, accent.g, accent.b, 0.32)
+		hov.border_color = Color(accent.r, accent.g, accent.b, 0.95)
+	else:
+		norm.bg_color = Color(1.0, 1.0, 1.0, 0.03)
+		norm.border_color = Color(1.0, 1.0, 1.0, 0.12)
+		hov.bg_color = Color(1.0, 1.0, 1.0, 0.09)
+		hov.border_color = Color(1.0, 1.0, 1.0, 0.24)
+
+	btn.add_theme_stylebox_override("normal", norm)
+	btn.add_theme_stylebox_override("pressed", norm)
+	btn.add_theme_stylebox_override("hover", hov)
+	btn.add_theme_stylebox_override("hover_pressed", hov)
+
+	var text_col := Color(0.92, 0.97, 1.0) if active else Color(0.78, 0.80, 0.84, 0.78)
+	btn.add_theme_color_override("font_color", text_col)
+	btn.add_theme_color_override("font_hover_color", text_col)
+	btn.add_theme_color_override("font_pressed_color", text_col)
+	btn.add_theme_color_override("font_hover_pressed_color", text_col)
+	btn.add_theme_color_override("icon_normal_color", text_col)
+	btn.add_theme_color_override("icon_hover_color", text_col)
+	btn.add_theme_color_override("icon_pressed_color", text_col)
+	btn.add_theme_color_override("icon_hover_pressed_color", text_col)
 
 
 func _enter_tree() -> void:
 	# Run after Node3DEditorViewport::_notification(PROCESS) so full 6DoF / roll renders cleanly.
 	process_priority = 1000
 	set_input_event_forwarding_always_enabled()
+	_load_settings()
 	_start_udp(DEFAULT_PORT)
+
+	var ed_scale := EditorInterface.get_editor_scale()
+	_toolbar_box = HBoxContainer.new()
+	_toolbar_box.add_theme_constant_override("separation", int(round(4.0 * ed_scale)))
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
+	_mode_btn.custom_minimum_size.x = round(84.0 * ed_scale)
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
-	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
+	_toolbar_box.add_child(_mode_btn)
 
 	_horizon_btn = Button.new()
-	_horizon_btn.flat = true
 	_horizon_btn.toggle_mode = true
-	_horizon_btn.button_pressed = _lock_horizon
-	_horizon_btn.text = "Horizon"
-	_horizon_btn.tooltip_text = "Lock camera horizon (disable roll)"
+	_horizon_btn.custom_minimum_size.x = round(114.0 * ed_scale)
 	_horizon_btn.toggled.connect(_on_toggle_horizon)
-	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _horizon_btn)
+	_update_horizon_button()
+	_toolbar_box.add_child(_horizon_btn)
+
+	_settings_btn = Button.new()
+	_settings_btn.flat = true
+	var tools_icon := _editor_icon("Tools")
+	if tools_icon != null:
+		_settings_btn.icon = tools_icon
+	else:
+		_settings_btn.text = "Cfg"
+	_settings_btn.tooltip_text = "SpaceMouse sensitivity, acceleration & axis inversion"
+	_settings_btn.pressed.connect(_on_open_settings_popup)
+	_toolbar_box.add_child(_settings_btn)
+
+	_build_settings_popup()
+	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _toolbar_box)
 
 
 func _exit_tree() -> void:
@@ -132,12 +273,21 @@ func _exit_tree() -> void:
 	_trimesh_cache.clear()
 	_lmb_dragging_box = false
 	_lmb_sel_transforms.clear()
-	if _mode_btn:
-		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
-		_mode_btn.queue_free()
-	if _horizon_btn:
-		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _horizon_btn)
-		_horizon_btn.queue_free()
+	_slider_rows.clear()
+	_inv_rot_btns.clear()
+	_inv_pan_btns.clear()
+	if _toolbar_box:
+		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, _toolbar_box)
+		_toolbar_box.queue_free()
+	_toolbar_box = null
+	_mode_btn = null
+	_horizon_btn = null
+	_settings_btn = null
+	_settings_popup = null
+	_tab_obj_btn = null
+	_tab_fly_btn = null
+	_profile_hint_lbl = null
+	_zoom_lbl = null
 	if _listening:
 		_udp.close()
 		_listening = false
@@ -163,10 +313,29 @@ func _on_toggle_mode() -> void:
 	_auto_pivot_dirty = true
 	_was_flying = false
 	_update_mode_button()
+	_save_settings()
 
 
 func _on_toggle_horizon(pressed: bool) -> void:
 	_lock_horizon = pressed
+	_update_horizon_button()
+	_save_settings()
+	if pressed and _owning_camera:
+		var vp := EditorInterface.get_editor_viewport_3d(0)
+		if vp != null:
+			var cam := vp.get_camera_3d()
+			if cam != null:
+				_start_roll_unwind(cam)
+
+
+func _update_horizon_button() -> void:
+	if _horizon_btn == null:
+		return
+	_horizon_btn.set_pressed_no_signal(_lock_horizon)
+	_horizon_btn.text = "Horizon: ON" if _lock_horizon else "Horizon: OFF"
+	_horizon_btn.icon = _editor_icon("Lock" if _lock_horizon else "Unlock")
+	_horizon_btn.tooltip_text = "Horizon Locked (roll disabled)" if _lock_horizon else "Horizon Free (6DoF roll enabled)"
+	_apply_pill_toggle_style(_horizon_btn, _lock_horizon)
 
 
 func _update_mode_button() -> void:
@@ -176,13 +345,222 @@ func _update_mode_button() -> void:
 	match _nav_mode:
 		NavMode.AUTO:
 			_mode_btn.text = "SM: Auto"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
 		NavMode.OBJECT:
 			_mode_btn.text = "SM: Object"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
 		NavMode.FLY:
 			_mode_btn.text = "SM: Fly"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
+
+
+func _add_slider_row(parent: VBoxContainer, key: String, title: String, min_v: float, max_v: float, step_v: float) -> Label:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+
+	var lbl := Label.new()
+	lbl.text = title
+	lbl.custom_minimum_size.x = 105
+	row.add_child(lbl)
+
+	var slider := HSlider.new()
+	slider.min_value = min_v
+	slider.max_value = max_v
+	slider.step = step_v
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(slider)
+
+	var spin := SpinBox.new()
+	spin.min_value = min_v
+	spin.max_value = max_v
+	spin.step = step_v
+	spin.custom_minimum_size.x = 72
+	row.add_child(spin)
+
+	slider.value_changed.connect(func(v: float) -> void:
+		if _updating_ui:
+			return
+		_updating_ui = true
+		spin.value = v
+		(_mode_cfg[_editing_profile] as Dictionary)[key] = v
+		_updating_ui = false
+		_save_settings()
+	)
+	spin.value_changed.connect(func(v: float) -> void:
+		if _updating_ui:
+			return
+		_updating_ui = true
+		slider.value = v
+		(_mode_cfg[_editing_profile] as Dictionary)[key] = v
+		_updating_ui = false
+		_save_settings()
+	)
+
+	_slider_rows[key] = [slider, spin]
+	parent.add_child(row)
+	return lbl
+
+
+func _add_invert_row(parent: VBoxContainer, title: String, keys: Array[String], target: Dictionary) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+
+	var lbl := Label.new()
+	lbl.text = title
+	lbl.custom_minimum_size.x = 105
+	row.add_child(lbl)
+
+	var axes := ["X", "Y", "Z"]
+	for i in range(3):
+		var axis_name: String = axes[i]
+		var cfg_key: String = keys[i]
+		var btn := Button.new()
+		btn.text = axis_name
+		btn.toggle_mode = true
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.toggled.connect(func(pressed: bool) -> void:
+			if _updating_ui:
+				return
+			(_mode_cfg[_editing_profile] as Dictionary)[cfg_key] = pressed
+			_apply_pill_toggle_style(btn, pressed)
+			_save_settings()
+		)
+		target[cfg_key] = btn
+		row.add_child(btn)
+
+	parent.add_child(row)
+
+
+func _build_settings_popup() -> void:
+	_settings_popup = PopupPanel.new()
+	_settings_btn.add_child(_settings_popup)
+
+	var margin := MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 10)
+	margin.add_theme_constant_override("margin_bottom", 10)
+	_settings_popup.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	vbox.custom_minimum_size.x = 310
+	margin.add_child(vbox)
+
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 6)
+	vbox.add_child(tabs)
+
+	_tab_obj_btn = Button.new()
+	_tab_obj_btn.text = "Object / Surface"
+	_tab_obj_btn.toggle_mode = true
+	_tab_obj_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_obj_btn.pressed.connect(func() -> void:
+		_editing_profile = "object"
+		_refresh_settings_popup_ui()
+	)
+	tabs.add_child(_tab_obj_btn)
+
+	_tab_fly_btn = Button.new()
+	_tab_fly_btn.text = "Fly"
+	_tab_fly_btn.toggle_mode = true
+	_tab_fly_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_fly_btn.pressed.connect(func() -> void:
+		_editing_profile = "fly"
+		_refresh_settings_popup_ui()
+	)
+	tabs.add_child(_tab_fly_btn)
+
+	_profile_hint_lbl = Label.new()
+	_profile_hint_lbl.add_theme_color_override("font_color", Color(0.82, 0.85, 0.90, 0.68))
+	vbox.add_child(_profile_hint_lbl)
+
+	vbox.add_child(HSeparator.new())
+
+	_add_slider_row(vbox, "pan_speed", "Pan Speed", 0.1, 5.0, 0.05)
+	_add_slider_row(vbox, "pan_accel", "Pan Accel", 0.0, 5.0, 0.1)
+	_zoom_lbl = _add_slider_row(vbox, "zoom_speed", "Zoom Speed", 0.1, 5.0, 0.05)
+	_add_slider_row(vbox, "rotate_speed", "Rotate Speed", 0.1, 5.0, 0.05)
+
+	vbox.add_child(HSeparator.new())
+
+	_add_invert_row(vbox, "Invert Rotate", ["inv_rot_x", "inv_rot_y", "inv_rot_z"], _inv_rot_btns)
+	_add_invert_row(vbox, "Invert Pan", ["inv_pan_x", "inv_pan_y", "inv_pan_z"], _inv_pan_btns)
+
+	var footer := HBoxContainer.new()
+	vbox.add_child(footer)
+	var reset_btn := Button.new()
+	reset_btn.text = "Reset Mode Defaults"
+	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reset_btn.pressed.connect(func() -> void:
+		_mode_cfg[_editing_profile] = _default_profile_cfg(_editing_profile)
+		_refresh_settings_popup_ui()
+		_save_settings()
+	)
+	footer.add_child(reset_btn)
+
+
+func _refresh_settings_popup_ui() -> void:
+	var is_obj := (_editing_profile == "object")
+	_updating_ui = true
+	if _tab_obj_btn != null:
+		_tab_obj_btn.set_pressed_no_signal(is_obj)
+		_apply_pill_toggle_style(_tab_obj_btn, is_obj)
+	if _tab_fly_btn != null:
+		_tab_fly_btn.set_pressed_no_signal(not is_obj)
+		_apply_pill_toggle_style(_tab_fly_btn, not is_obj)
+	if _profile_hint_lbl != null:
+		_profile_hint_lbl.text = (
+			"Used in SM: Object & SM: Auto (selected)"
+			if is_obj
+			else "Used in SM: Fly & SM: Auto (unselected)"
+		)
+	if _zoom_lbl != null:
+		_zoom_lbl.text = "Zoom Speed" if is_obj else "Forward Speed"
+
+	var cfg: Dictionary = _mode_cfg[_editing_profile]
+	for key_var in _slider_rows.keys():
+		var key: String = str(key_var)
+		var pair: Array = _slider_rows[key]
+		var val: float = cfg[key]
+		(pair[0] as HSlider).value = val
+		(pair[1] as SpinBox).value = val
+	for key_var in _inv_rot_btns.keys():
+		var key: String = str(key_var)
+		var btn: Button = _inv_rot_btns[key]
+		var pressed: bool = cfg[key]
+		btn.set_pressed_no_signal(pressed)
+		_apply_pill_toggle_style(btn, pressed)
+	for key_var in _inv_pan_btns.keys():
+		var key: String = str(key_var)
+		var btn: Button = _inv_pan_btns[key]
+		var pressed: bool = cfg[key]
+		btn.set_pressed_no_signal(pressed)
+		_apply_pill_toggle_style(btn, pressed)
+	_updating_ui = false
+
+
+func _on_open_settings_popup() -> void:
+	if _settings_popup == null or _toolbar_box == null or _settings_btn == null:
+		return
+	if _nav_mode == NavMode.FLY:
+		_editing_profile = "fly"
+	elif _nav_mode == NavMode.OBJECT:
+		_editing_profile = "object"
+	else:
+		_editing_profile = "fly" if _selected_node3ds().is_empty() else "object"
+
+	_refresh_settings_popup_ui()
+	var win := _settings_btn.get_window()
+	var embedded := win != null and win.gui_embed_subwindows
+	var ed_scale := EditorInterface.get_editor_scale()
+	_settings_popup.content_scale_factor = 1.0 if embedded else ed_scale
+	_settings_popup.reset_size()
+	var anchor := _toolbar_box.global_position if embedded else _toolbar_box.get_screen_position()
+	var h_off := _toolbar_box.size.y * (1.0 if embedded else ed_scale) + 4.0
+	_settings_popup.position = Vector2i(int(anchor.x), int(anchor.y + h_off))
+	_settings_popup.popup()
 
 
 func _is_axes_idle() -> bool:
@@ -766,13 +1144,13 @@ func _pivot_screen_offset(camera: Camera3D, viewport: SubViewport, eye: Vector3,
 	return [false, Vector2(nx, ny).length()]
 
 
-func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: float, mode_sign: float) -> Basis:
+func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, rot_rate: float, dt: float, mode_sign: float) -> Basis:
 	if _lock_horizon:
 		var forward := -basis.z.normalized()
 		var cur_pitch := asin(clampf(forward.y, -1.0, 1.0))
 		var cur_yaw := atan2(-basis.x.z, basis.x.x) if absf(forward.y) > 0.999 else atan2(-forward.x, -forward.z)
-		var new_pitch := clampf(cur_pitch + (-rx) * mode_sign * _rotate_speed * dt, -1.535, 1.535)
-		var new_yaw := cur_yaw + (rz * mode_sign * _rotate_speed * dt)
+		var new_pitch := clampf(cur_pitch + (-rx) * mode_sign * rot_rate * dt, -1.535, 1.535)
+		var new_yaw := cur_yaw + (rz * mode_sign * rot_rate * dt)
 		return Basis.from_euler(Vector3(new_pitch, new_yaw, 0.0)).orthonormalized()
 
 	var omega := (
@@ -783,7 +1161,7 @@ func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: floa
 	var mag := omega.length()
 	if mag < 1e-6:
 		return basis
-	var q := Quaternion(omega / mag, mag * _rotate_speed * dt)
+	var q := Quaternion(omega / mag, mag * rot_rate * dt)
 	return (Basis(q) * basis).orthonormalized()
 
 
@@ -879,6 +1257,18 @@ func _apply_auto(
 					fallback_target if behind else _auto_surface_pivot.lerp(fallback_target, 1.0 - exp(-8.0 * dt))
 				)
 
+	var cfg: Dictionary = _mode_cfg["object"]
+	var pan_speed: float = cfg["pan_speed"]
+	var pan_accel: float = cfg["pan_accel"]
+	var zoom_speed: float = cfg["zoom_speed"]
+	var rot_speed: float = cfg["rotate_speed"]
+	var sx_t := -1.0 if bool(cfg["inv_pan_x"]) else 1.0
+	var sy_t := -1.0 if bool(cfg["inv_pan_y"]) else 1.0
+	var sz_t := -1.0 if bool(cfg["inv_pan_z"]) else 1.0
+	var sx_r := -1.0 if bool(cfg["inv_rot_x"]) else 1.0
+	var sy_r := -1.0 if bool(cfg["inv_rot_y"]) else 1.0
+	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
+
 	var pivot := _auto_surface_pivot if _auto_surface_pivot.is_finite() else sel_center
 	var target_ref := maxf(eye.distance_to(pivot), MIN_REF_DIST)
 	if snap_dist or _was_idle:
@@ -887,14 +1277,16 @@ func _apply_auto(
 		_smoothed_auto_dist = lerpf(_smoothed_auto_dist, target_ref, 1.0 - exp(-12.0 * dt))
 	var ref_dist := _smoothed_auto_dist
 
-	var new_basis := _compute_next_basis(old_basis, rx, ry, rz, dt, 1.0)
+	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0)
 	var new_back := new_basis.z.normalized()
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
-	var pan := (-old_basis.x * tx + old_basis.y * tz) * (ref_dist * _move_speed * dt)
+	var pan_mag := Vector2(tx, tz).length()
+	var pan_boost := 1.0 + pan_accel * pan_mag * pan_mag
+	var pan := (-old_basis.x * (tx * sx_t) + old_basis.y * (tz * sz_t)) * (ref_dist * BASE_PAN_SPEED * pan_speed * pan_boost * dt)
 	eye = pivot + q_delta * (eye - pivot) + pan
 
-	var zoom_scale := exp(-ty * _zoom_speed * dt)
+	var zoom_scale := exp(-(ty * sy_t) * BASE_ZOOM_SPEED * zoom_speed * dt)
 	var dolly_delta := ref_dist * (zoom_scale - 1.0)
 	eye += new_back * dolly_delta
 
@@ -926,8 +1318,20 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 		_has_smoothed_pivot = false
 		_last_sel_key = 0
 
+	var cfg: Dictionary = _mode_cfg["object"]
+	var pan_speed: float = cfg["pan_speed"]
+	var pan_accel: float = cfg["pan_accel"]
+	var zoom_speed: float = cfg["zoom_speed"]
+	var rot_speed: float = cfg["rotate_speed"]
+	var sx_t := -1.0 if bool(cfg["inv_pan_x"]) else 1.0
+	var sy_t := -1.0 if bool(cfg["inv_pan_y"]) else 1.0
+	var sz_t := -1.0 if bool(cfg["inv_pan_z"]) else 1.0
+	var sx_r := -1.0 if bool(cfg["inv_rot_x"]) else 1.0
+	var sy_r := -1.0 if bool(cfg["inv_rot_y"]) else 1.0
+	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
+
 	var old_basis := _cam_tx.basis
-	var new_basis := _compute_next_basis(old_basis, rx, ry, rz, dt, 1.0)
+	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0)
 	var new_back := new_basis.z.normalized()
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
@@ -944,10 +1348,12 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 				_view_dist = min_free_dist
 
 	var ref_dist := maxf(eye.distance_to(pivot), MIN_REF_DIST) if has_obj_pivot else maxf(_view_dist, MIN_REF_DIST)
-	var pan := (-old_basis.x * tx + old_basis.y * tz) * (ref_dist * _move_speed * dt)
+	var pan_mag := Vector2(tx, tz).length()
+	var pan_boost := 1.0 + pan_accel * pan_mag * pan_mag
+	var pan := (-old_basis.x * (tx * sx_t) + old_basis.y * (tz * sz_t)) * (ref_dist * BASE_PAN_SPEED * pan_speed * pan_boost * dt)
 	eye = pivot + q_delta * (eye - pivot) + pan
 
-	var zoom_scale := exp(-ty * _zoom_speed * dt)
+	var zoom_scale := exp(-(ty * sy_t) * BASE_ZOOM_SPEED * zoom_speed * dt)
 	var dolly_delta := ref_dist * (zoom_scale - 1.0)
 	eye += new_back * dolly_delta
 
@@ -964,6 +1370,18 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 
 
 func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
+	var cfg: Dictionary = _mode_cfg["fly"]
+	var pan_speed: float = cfg["pan_speed"]
+	var pan_accel: float = cfg["pan_accel"]
+	var fwd_speed: float = cfg["zoom_speed"]
+	var rot_speed: float = cfg["rotate_speed"]
+	var sx_t := -1.0 if bool(cfg["inv_pan_x"]) else 1.0
+	var sy_t := -1.0 if bool(cfg["inv_pan_y"]) else 1.0
+	var sz_t := -1.0 if bool(cfg["inv_pan_z"]) else 1.0
+	var sx_r := -1.0 if bool(cfg["inv_rot_x"]) else 1.0
+	var sy_r := -1.0 if bool(cfg["inv_rot_y"]) else 1.0
+	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
+
 	var b := _cam_tx.basis
 	if not _was_flying:
 		_fly_scale = clampf(_view_dist, 2.5, 50.0)
@@ -974,8 +1392,13 @@ func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float
 		_fly_scale = lerpf(_fly_scale, target_scale, 1.0 - exp(-4.0 * dt))
 	elif _fly_scale < 6.0:
 		_fly_scale = lerpf(_fly_scale, 6.0, 1.0 - exp(-3.0 * dt))
-	var move := (b.x * tx - b.y * tz + b.z * ty) * (_fly_scale * _move_speed * dt)
+
+	var move_mag := Vector3(tx, ty, tz).length()
+	var move_boost := 1.0 + pan_accel * move_mag * move_mag
+	var lateral := (b.x * (tx * sx_t) - b.y * (tz * sz_t)) * (BASE_PAN_SPEED * pan_speed)
+	var forward_vec := (b.z * (ty * sy_t)) * (BASE_FLY_FWD_SPEED * fwd_speed)
+	var move := (lateral + forward_vec) * (_fly_scale * move_boost * dt)
 	_cam_tx.origin += move
-	_cam_tx.basis = _compute_next_basis(b, rx, ry, rz, dt, -1.0)
+	_cam_tx.basis = _compute_next_basis(b, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, -1.0)
 	_view_dist = _fly_scale
 	_view_loc = _cam_tx.origin - _cam_tx.basis.z.normalized() * _view_dist
