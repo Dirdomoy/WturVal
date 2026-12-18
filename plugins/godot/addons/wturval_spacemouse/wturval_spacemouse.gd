@@ -25,13 +25,24 @@ const NAV_VIEW_KEYS := [
 	KEY_KP_7,
 	KEY_KP_9,
 ]
+const RETICLE_RINGS := [0.03, 0.065, 0.11]
+const RETICLE_DIRS_8 := [
+	Vector2(1.0, 0.0),
+	Vector2(-1.0, 0.0),
+	Vector2(0.0, 1.0),
+	Vector2(0.0, -1.0),
+	Vector2(0.70710678, 0.70710678),
+	Vector2(-0.70710678, 0.70710678),
+	Vector2(0.70710678, -0.70710678),
+	Vector2(-0.70710678, -0.70710678),
+]
 
-enum NavMode { OBJECT, FLY }
+enum NavMode { AUTO, OBJECT, FLY }
 
 var _udp := PacketPeerUDP.new()
 var _listening := false
 var _logged_first_packet := false
-var _nav_mode: NavMode = NavMode.OBJECT
+var _nav_mode: NavMode = NavMode.AUTO
 var _lock_horizon := false
 var _move_speed := 1.6
 var _rotate_speed := 5.0
@@ -53,6 +64,15 @@ var _rs_sync_frames := 0
 var _last_sel_key := 0
 var _smoothed_obj_pivot := Vector3.ZERO
 var _has_smoothed_pivot := false
+var _was_idle := true
+var _auto_surface_pivot := Vector3.INF
+var _auto_pivot_dirty := true
+var _last_auto_sel_key := 0
+var _last_auto_sel_center := Vector3.INF
+var _smoothed_auto_dist := 5.0
+var _fly_scale := 6.0
+var _was_flying := false
+var _trimesh_cache: Dictionary = {}
 
 var _lmb_down_pos := Vector2.ZERO
 var _lmb_dragging_box := false
@@ -73,7 +93,6 @@ func _enter_tree() -> void:
 
 	_mode_btn = Button.new()
 	_mode_btn.flat = true
-	_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.5 (UDP %d — Waiting)" % DEFAULT_PORT
 	_mode_btn.pressed.connect(_on_toggle_mode)
 	_update_mode_button()
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, _mode_btn)
@@ -102,6 +121,15 @@ func _exit_tree() -> void:
 	_rs_sync_frames = 0
 	_has_smoothed_pivot = false
 	_last_sel_key = 0
+	_was_idle = true
+	_auto_surface_pivot = Vector3.INF
+	_auto_pivot_dirty = true
+	_last_auto_sel_key = 0
+	_last_auto_sel_center = Vector3.INF
+	_smoothed_auto_dist = 5.0
+	_fly_scale = 6.0
+	_was_flying = false
+	_trimesh_cache.clear()
 	_lmb_dragging_box = false
 	_lmb_sel_transforms.clear()
 	if _mode_btn:
@@ -125,7 +153,15 @@ func _start_udp(port: int) -> void:
 
 
 func _on_toggle_mode() -> void:
-	_nav_mode = NavMode.FLY if _nav_mode == NavMode.OBJECT else NavMode.OBJECT
+	match _nav_mode:
+		NavMode.AUTO:
+			_nav_mode = NavMode.OBJECT
+		NavMode.OBJECT:
+			_nav_mode = NavMode.FLY
+		NavMode.FLY:
+			_nav_mode = NavMode.AUTO
+	_auto_pivot_dirty = true
+	_was_flying = false
 	_update_mode_button()
 
 
@@ -134,8 +170,19 @@ func _on_toggle_horizon(pressed: bool) -> void:
 
 
 func _update_mode_button() -> void:
-	if _mode_btn:
-		_mode_btn.text = "SM: Object" if _nav_mode == NavMode.OBJECT else "SM: Fly"
+	if _mode_btn == null:
+		return
+	var status := "Active" if _logged_first_packet else "Waiting"
+	match _nav_mode:
+		NavMode.AUTO:
+			_mode_btn.text = "SM: Auto"
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
+		NavMode.OBJECT:
+			_mode_btn.text = "SM: Object"
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
+		NavMode.FLY:
+			_mode_btn.text = "SM: Fly"
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.6 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
 
 
 func _is_axes_idle() -> bool:
@@ -356,12 +403,14 @@ func _process(delta: float) -> void:
 		if _owning_camera:
 			_start_roll_unwind(camera)
 		_has_view_state = false
+		_was_idle = true
 		_release_requested = false
 		if _unwinding_roll:
 			_step_roll_unwind(viewport, camera, dt)
 		return
 
 	if _is_axes_idle():
+		_was_idle = true
 		if _owning_camera and _external_camera_changed(camera):
 			_start_roll_unwind(camera)
 		elif not _owning_camera and _has_view_state and _external_camera_changed(camera):
@@ -391,10 +440,14 @@ func _process(delta: float) -> void:
 	var ry := _axes[4]
 	var rz := _axes[5]
 
-	if _nav_mode == NavMode.FLY:
-		_apply_fly(tx, ty, tz, rx, ry, rz, dt)
-	else:
-		_apply_object(tx, ty, tz, rx, ry, rz, dt)
+	match _nav_mode:
+		NavMode.AUTO:
+			_apply_auto(camera, viewport, tx, ty, tz, rx, ry, rz, dt)
+		NavMode.FLY:
+			_apply_fly(tx, ty, tz, rx, ry, rz, dt)
+		NavMode.OBJECT:
+			_apply_object(tx, ty, tz, rx, ry, rz, dt)
+	_was_idle = false
 
 	var godot_tx := _godot_level_tx(_cam_tx)
 	camera.global_transform = godot_tx
@@ -411,6 +464,15 @@ func _begin_camera_ownership(start_tx: Transform3D) -> void:
 	_cam_tx.basis = _cam_tx.basis.orthonormalized()
 	_has_smoothed_pivot = false
 	_last_sel_key = 0
+	_was_idle = true
+	_auto_surface_pivot = Vector3.INF
+	_auto_pivot_dirty = true
+	_last_auto_sel_key = 0
+	_last_auto_sel_center = Vector3.INF
+	_smoothed_auto_dist = 5.0
+	_fly_scale = 6.0
+	_was_flying = false
+	_trimesh_cache.clear()
 	var back := _cam_tx.basis.z.normalized()
 	var sel_pos: Vector3 = _selection_key_and_center()[1]
 	if sel_pos.is_finite():
@@ -442,8 +504,7 @@ func _poll_packets() -> void:
 		_last_packet_ms = now_ms
 		if not _logged_first_packet:
 			_logged_first_packet = true
-			if _mode_btn:
-				_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.5 (UDP %d — Active)" % DEFAULT_PORT
+			_update_mode_button()
 			print("[WturVal] Receiving 6DoF packets from wturval-daemon")
 	elif now_ms - _last_packet_ms > WATCHDOG_TIMEOUT_MS:
 		for i in range(6):
@@ -455,25 +516,48 @@ func _node_visual_center(node: Node3D) -> Vector3:
 		var aabb := (node as VisualInstance3D).get_aabb()
 		if aabb.size.length_squared() > 1e-6:
 			return node.global_transform * aabb.get_center()
+	var acc := Vector3.ZERO
+	var count := 0
+	var stack: Array[Node] = [node]
+	var visited := 0
+	while not stack.is_empty() and visited < 32:
+		var n: Node = stack.pop_back()
+		visited += 1
+		if n is Node3D and not (n as Node3D).is_visible_in_tree():
+			continue
+		if n != node and n is GeometryInstance3D:
+			var gaabb := (n as GeometryInstance3D).get_aabb()
+			if gaabb.size.length_squared() > 1e-6:
+				acc += (n as Node3D).global_transform * gaabb.get_center()
+				count += 1
+		for child in n.get_children():
+			stack.push_back(child)
+	if count > 0:
+		return acc / float(count)
 	return node.global_position
 
 
-func _selection_key_and_center() -> Array:
+func _selected_node3ds() -> Array[Node3D]:
+	var out: Array[Node3D] = []
 	var sel := EditorInterface.get_selection()
 	if sel == null:
+		return out
+	for node in sel.get_selected_nodes():
+		if is_instance_valid(node) and node is Node3D and (node as Node3D).is_visible_in_tree():
+			out.append(node as Node3D)
+	return out
+
+
+func _selection_key_and_center() -> Array:
+	var nodes := _selected_node3ds()
+	if nodes.is_empty():
 		return [0, Vector3.INF]
 	var acc := Vector3.ZERO
-	var count := 0
 	var key := 0
-	for node in sel.get_selected_nodes():
-		if node is Node3D:
-			var n3d := node as Node3D
-			acc += _node_visual_center(n3d)
-			key = hash([key, n3d.get_instance_id()])
-			count += 1
-	if count > 0:
-		return [key, acc / float(count)]
-	return [0, Vector3.INF]
+	for n3d in nodes:
+		acc += _node_visual_center(n3d)
+		key = hash([key, n3d.get_instance_id()])
+	return [key, acc / float(nodes.size())]
 
 
 func _estimate_scene_distance(eye: Vector3, forward: Vector3) -> float:
@@ -536,6 +620,152 @@ func _raycast_front_geometry_dist(eye: Vector3, forward: Vector3) -> float:
 	return best
 
 
+func _get_cached_trimesh(mesh: Mesh) -> TriangleMesh:
+	var id := mesh.get_instance_id()
+	var cur_aabb := mesh.get_aabb()
+	if _trimesh_cache.has(id):
+		var entry: Array = _trimesh_cache[id]
+		var cached_aabb: AABB = entry[0]
+		if cached_aabb.is_equal_approx(cur_aabb):
+			return entry[1] as TriangleMesh
+	if _trimesh_cache.size() >= 64:
+		_trimesh_cache.clear()
+	var tm := mesh.generate_triangle_mesh()
+	_trimesh_cache[id] = [cur_aabb, tm]
+	return tm
+
+
+func _collect_selected_geometries(roots: Array[Node3D]) -> Array[GeometryInstance3D]:
+	var out: Array[GeometryInstance3D] = []
+	var seen: Dictionary = {}
+	var stack: Array[Node] = []
+	for r in roots:
+		stack.push_back(r)
+	var visited := 0
+	while not stack.is_empty() and visited < 64:
+		var n: Node = stack.pop_back()
+		visited += 1
+		if n is Node3D and not (n as Node3D).is_visible_in_tree():
+			continue
+		if n is GeometryInstance3D:
+			var gid := n.get_instance_id()
+			if not seen.has(gid):
+				seen[gid] = true
+				out.append(n as GeometryInstance3D)
+		for child in n.get_children():
+			stack.push_back(child)
+	return out
+
+
+func _raycast_geometries_single(geoms: Array[GeometryInstance3D], orig: Vector3, ray_dir: Vector3, forward: Vector3) -> Vector3:
+	var best_loc := Vector3.INF
+	var best_dist := INF
+	for g in geoms:
+		var aabb := g.get_aabb().grow(0.02)
+		if aabb.size.length_squared() <= 1e-6:
+			continue
+		var inv_tx := g.global_transform.affine_inverse()
+		var local_orig := inv_tx * orig
+		var local_vec := inv_tx.basis * ray_dir
+		var local_len := local_vec.length()
+		if local_len <= 1e-6:
+			continue
+		var local_dir := local_vec / local_len
+		if not aabb.has_point(local_orig) and aabb.intersects_ray(local_orig, local_dir) == null:
+			continue
+		var used_trimesh := false
+		if g is MeshInstance3D:
+			var mesh := (g as MeshInstance3D).mesh
+			if mesh != null:
+				var tm := _get_cached_trimesh(mesh)
+				if tm != null:
+					used_trimesh = true
+					var hit: Dictionary = tm.intersect_ray(local_orig, local_dir)
+					if not hit.is_empty():
+						var hit_pos: Vector3 = hit["position"]
+						var world_hit: Vector3 = g.global_transform * hit_pos
+						var d := (world_hit - orig).dot(forward)
+						if d > 0.0 and d < best_dist:
+							best_dist = d
+							best_loc = world_hit
+		if not used_trimesh and not aabb.has_point(local_orig):
+			var aabb_hit = aabb.intersects_ray(local_orig, local_dir)
+			if aabb_hit != null:
+				var world_hit: Vector3 = g.global_transform * (aabb_hit as Vector3)
+				var d := (world_hit - orig).dot(forward)
+				if d > 0.0 and d < best_dist:
+					best_dist = d
+					best_loc = world_hit
+	return best_loc
+
+
+func _raycast_selected_surface(
+	camera: Camera3D,
+	roots: Array[Node3D],
+	eye: Vector3,
+	right: Vector3,
+	up: Vector3,
+	forward: Vector3
+) -> Vector3:
+	var geoms := _collect_selected_geometries(roots)
+	if geoms.is_empty():
+		return Vector3.INF
+	var is_ortho := camera.projection == Camera3D.PROJECTION_ORTHOGONAL
+	var ortho_span := maxf(camera.size, 0.1)
+	var ortho_base := eye - forward * maxf(ortho_span * 2.0, 50.0)
+	var orig0 := ortho_base if is_ortho else (eye + forward * 0.02)
+	var hit0 := _raycast_geometries_single(geoms, orig0, forward, forward)
+	if hit0.is_finite():
+		return hit0
+	for s_val in RETICLE_RINGS:
+		var s: float = s_val
+		var best_loc := Vector3.INF
+		var best_dist := INF
+		for d_val in RETICLE_DIRS_8:
+			var dir2: Vector2 = d_val
+			var ray_dir := forward
+			var ray_orig := orig0
+			if is_ortho:
+				ray_orig = ortho_base + (right * dir2.x + up * dir2.y) * (s * ortho_span)
+			else:
+				ray_dir = (forward + right * (dir2.x * s) + up * (dir2.y * s)).normalized()
+				ray_orig = eye + ray_dir * 0.02
+			var loc := _raycast_geometries_single(geoms, ray_orig, ray_dir, forward)
+			if loc.is_finite():
+				var d := (loc - ray_orig).dot(forward)
+				if d < best_dist:
+					best_dist = d
+					best_loc = loc
+		if best_loc.is_finite():
+			return best_loc
+	return Vector3.INF
+
+
+func _pivot_screen_offset(camera: Camera3D, viewport: SubViewport, eye: Vector3, pt_3d: Vector3) -> Array:
+	var local_p := _cam_tx.basis.transposed() * (pt_3d - eye)
+	var vp_size := Vector2(viewport.size)
+	var aspect := vp_size.x / maxf(vp_size.y, 1.0)
+	if camera.projection == Camera3D.PROJECTION_ORTHOGONAL:
+		var h := maxf(camera.size, 0.01)
+		var w := maxf(h * aspect, 0.01)
+		if camera.keep_aspect == Camera3D.KEEP_WIDTH:
+			w = maxf(camera.size, 0.01)
+			h = maxf(w / maxf(aspect, 0.01), 0.01)
+		return [false, Vector2(local_p.x / w, local_p.y / h).length()]
+	var z_depth := -local_p.z
+	if z_depth <= 0.05:
+		return [true, 1.0]
+	var tan_half := tan(deg_to_rad(camera.fov) * 0.5)
+	var half_h := z_depth * tan_half
+	var half_w := half_h * aspect
+	if camera.keep_aspect == Camera3D.KEEP_WIDTH:
+		half_w = z_depth * tan_half
+		half_h = half_w / maxf(aspect, 0.01)
+	var nx := local_p.x / maxf(2.0 * half_w, 1e-5)
+	var ny := local_p.y / maxf(2.0 * half_h, 1e-5)
+	return [false, Vector2(nx, ny).length()]
+
+
 func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: float, mode_sign: float) -> Basis:
 	if _lock_horizon:
 		var forward := -basis.z.normalized()
@@ -557,7 +787,125 @@ func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, dt: floa
 	return (Basis(q) * basis).orthonormalized()
 
 
+func _apply_auto(
+	camera: Camera3D,
+	viewport: SubViewport,
+	tx: float,
+	ty: float,
+	tz: float,
+	rx: float,
+	ry: float,
+	rz: float,
+	dt: float
+) -> void:
+	var roots := _selected_node3ds()
+	if roots.is_empty():
+		_auto_pivot_dirty = true
+		_last_auto_sel_key = 0
+		_last_auto_sel_center = Vector3.INF
+		_apply_fly(tx, ty, tz, rx, ry, rz, dt)
+		return
+
+	_was_flying = false
+	var acc := Vector3.ZERO
+	var sel_key := 0
+	for n3d in roots:
+		acc += _node_visual_center(n3d)
+		sel_key = hash([sel_key, n3d.get_instance_id()])
+	var sel_center := acc / float(roots.size())
+
+	var sel_changed := sel_key != _last_auto_sel_key
+	if sel_changed:
+		_last_auto_sel_key = sel_key
+		_auto_pivot_dirty = true
+	elif _last_auto_sel_center.is_finite() and _auto_surface_pivot.is_finite():
+		var delta_sel := sel_center - _last_auto_sel_center
+		if delta_sel.length_squared() > 1e-8:
+			_auto_surface_pivot += delta_sel
+	_last_auto_sel_center = sel_center
+
+	var old_basis := _cam_tx.basis
+	var eye := _cam_tx.origin
+	var right := old_basis.x.normalized()
+	var up := old_basis.y.normalized()
+	var forward := -old_basis.z.normalized()
+	var trans_mag := Vector3(tx, ty, tz).length()
+	var rot_mag := Vector3(rx, ry, rz).length()
+	var snap_dist := false
+
+	if _was_idle or _auto_pivot_dirty:
+		var hit := _raycast_selected_surface(camera, roots, eye, right, up, forward)
+		if hit.is_finite():
+			_auto_surface_pivot = hit
+		elif not sel_changed and _auto_surface_pivot.is_finite():
+			var off_info := _pivot_screen_offset(camera, viewport, eye, _auto_surface_pivot)
+			var behind_idle: bool = off_info[0]
+			var r_idle: float = off_info[1]
+			if behind_idle or r_idle > 0.35:
+				_auto_surface_pivot = sel_center
+		else:
+			_auto_surface_pivot = sel_center
+		_auto_pivot_dirty = false
+		snap_dist = true
+	else:
+		var behind := true
+		var r_screen := 1.0
+		if _auto_surface_pivot.is_finite():
+			var off_info := _pivot_screen_offset(camera, viewport, eye, _auto_surface_pivot)
+			behind = off_info[0]
+			r_screen = off_info[1]
+		var need_reacquire := (
+			not _auto_surface_pivot.is_finite()
+			or behind
+			or r_screen > 0.18
+			or (trans_mag >= 0.035 and trans_mag >= rot_mag * 0.85)
+		)
+		if need_reacquire:
+			var hit := _raycast_selected_surface(camera, roots, eye, right, up, forward)
+			if hit.is_finite():
+				if not _auto_surface_pivot.is_finite() or behind:
+					_auto_surface_pivot = hit
+				else:
+					var off_factor := clampf((r_screen - 0.12) * 3.5, 0.0, 1.0)
+					var rate := 12.0 + 18.0 * off_factor
+					_auto_surface_pivot = _auto_surface_pivot.lerp(hit, 1.0 - exp(-rate * dt))
+			elif _auto_surface_pivot.is_finite() and (behind or r_screen > 0.32):
+				var fallback_target := (
+					sel_center
+					if (sel_center - eye).dot(forward) > 0.05
+					else (eye + forward * clampf(eye.distance_to(_auto_surface_pivot), MIN_REF_DIST, MAX_ORBIT_DIST))
+				)
+				_auto_surface_pivot = (
+					fallback_target if behind else _auto_surface_pivot.lerp(fallback_target, 1.0 - exp(-8.0 * dt))
+				)
+
+	var pivot := _auto_surface_pivot if _auto_surface_pivot.is_finite() else sel_center
+	var target_ref := maxf(eye.distance_to(pivot), MIN_REF_DIST)
+	if snap_dist or _was_idle:
+		_smoothed_auto_dist = target_ref
+	else:
+		_smoothed_auto_dist = lerpf(_smoothed_auto_dist, target_ref, 1.0 - exp(-12.0 * dt))
+	var ref_dist := _smoothed_auto_dist
+
+	var new_basis := _compute_next_basis(old_basis, rx, ry, rz, dt, 1.0)
+	var new_back := new_basis.z.normalized()
+	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
+
+	var pan := (-old_basis.x * tx + old_basis.y * tz) * (ref_dist * _move_speed * dt)
+	eye = pivot + q_delta * (eye - pivot) + pan
+
+	var zoom_scale := exp(-ty * _zoom_speed * dt)
+	var dolly_delta := ref_dist * (zoom_scale - 1.0)
+	eye += new_back * dolly_delta
+
+	_view_dist = clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
+	_view_loc = eye - new_back * _view_dist
+	_cam_tx.basis = new_basis
+	_cam_tx.origin = eye
+
+
 func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
+	_was_flying = false
 	var sel_info := _selection_key_and_center()
 	var sel_key: int = sel_info[0]
 	var sel_pos: Vector3 = sel_info[1]
@@ -617,8 +965,17 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 
 func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:
 	var b := _cam_tx.basis
-	var fly_floor := clampf(maxf(absf(_cam_tx.origin.y) * 1.5, FREE_SPACE_MIN_DIST), FREE_SPACE_MIN_DIST, MAX_ORBIT_DIST)
-	var move := (b.x * tx + b.y * tz + b.z * ty) * (maxf(_view_dist, fly_floor) * _move_speed * dt)
+	if not _was_flying:
+		_fly_scale = clampf(_view_dist, 2.5, 50.0)
+		_was_flying = true
+	var front_hit := _raycast_front_geometry_dist(_cam_tx.origin, -b.z.normalized())
+	if is_finite(front_hit):
+		var target_scale := clampf(front_hit * 0.85, 2.5, 60.0)
+		_fly_scale = lerpf(_fly_scale, target_scale, 1.0 - exp(-4.0 * dt))
+	elif _fly_scale < 6.0:
+		_fly_scale = lerpf(_fly_scale, 6.0, 1.0 - exp(-3.0 * dt))
+	var move := (b.x * tx - b.y * tz + b.z * ty) * (_fly_scale * _move_speed * dt)
 	_cam_tx.origin += move
 	_cam_tx.basis = _compute_next_basis(b, rx, ry, rz, dt, -1.0)
+	_view_dist = _fly_scale
 	_view_loc = _cam_tx.origin - _cam_tx.basis.z.normalized() * _view_dist
