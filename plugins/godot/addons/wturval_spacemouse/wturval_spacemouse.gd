@@ -48,7 +48,7 @@ var _udp := PacketPeerUDP.new()
 var _listening := false
 var _logged_first_packet := false
 var _nav_mode: NavMode = NavMode.AUTO
-var _lock_horizon := false
+var _last_active_profile := ""
 var _mode_cfg: Dictionary = {
 	"object": _default_profile_cfg("object"),
 	"fly": _default_profile_cfg("fly"),
@@ -97,6 +97,7 @@ var _settings_popup: PopupPanel
 var _tab_obj_btn: Button
 var _tab_fly_btn: Button
 var _profile_hint_lbl: Label
+var _popup_horizon_btn: Button
 var _zoom_lbl: Label
 var _slider_rows: Dictionary = {}
 var _inv_rot_btns: Dictionary = {}
@@ -105,6 +106,7 @@ var _inv_pan_btns: Dictionary = {}
 
 static func _default_profile_cfg(profile: String) -> Dictionary:
 	return {
+		"lock_horizon": (profile == "fly"),
 		"pan_speed": 1.0,
 		"pan_accel": 2.4 if profile == "fly" else 1.8,
 		"zoom_speed": 1.0,
@@ -131,7 +133,6 @@ func _load_settings() -> void:
 		return
 	var saved_mode := int(cfg.get_value("general", "nav_mode", int(_nav_mode)))
 	_nav_mode = clampi(saved_mode, int(NavMode.AUTO), int(NavMode.FLY)) as NavMode
-	_lock_horizon = bool(cfg.get_value("general", "lock_horizon", _lock_horizon))
 	for profile_key in ["object", "fly"]:
 		var profile: String = profile_key
 		var defaults := _default_profile_cfg(profile)
@@ -139,7 +140,7 @@ func _load_settings() -> void:
 		for k in ["pan_speed", "zoom_speed", "rotate_speed"]:
 			out[k] = clampf(float(cfg.get_value(profile, k, defaults[k])), 0.1, 5.0)
 		out["pan_accel"] = clampf(float(cfg.get_value(profile, "pan_accel", defaults["pan_accel"])), 0.0, 5.0)
-		for k in ["inv_rot_x", "inv_rot_y", "inv_rot_z", "inv_pan_x", "inv_pan_y", "inv_pan_z"]:
+		for k in ["lock_horizon", "inv_rot_x", "inv_rot_y", "inv_rot_z", "inv_pan_x", "inv_pan_y", "inv_pan_z"]:
 			out[k] = bool(cfg.get_value(profile, k, defaults[k]))
 		_mode_cfg[profile] = out
 
@@ -147,7 +148,6 @@ func _load_settings() -> void:
 func _save_settings() -> void:
 	var cfg := ConfigFile.new()
 	cfg.set_value("general", "nav_mode", int(_nav_mode))
-	cfg.set_value("general", "lock_horizon", _lock_horizon)
 	for profile_key in ["object", "fly"]:
 		var profile: String = profile_key
 		var pcfg: Dictionary = _mode_cfg[profile]
@@ -287,7 +287,9 @@ func _exit_tree() -> void:
 	_tab_obj_btn = null
 	_tab_fly_btn = null
 	_profile_hint_lbl = null
+	_popup_horizon_btn = null
 	_zoom_lbl = null
+	_last_active_profile = ""
 	if _listening:
 		_udp.close()
 		_listening = false
@@ -302,6 +304,19 @@ func _start_udp(port: int) -> void:
 		push_warning("[WturVal] Failed to bind UDP 127.0.0.1:%d (err=%d)" % [port, err])
 
 
+func _active_profile_name() -> String:
+	if _nav_mode == NavMode.FLY:
+		return "fly"
+	if _nav_mode == NavMode.OBJECT:
+		return "object"
+	return "fly" if _selected_node3ds().is_empty() else "object"
+
+
+func _profile_lock_horizon(profile: String) -> bool:
+	var pcfg: Dictionary = _mode_cfg[profile]
+	return bool(pcfg["lock_horizon"])
+
+
 func _on_toggle_mode() -> void:
 	match _nav_mode:
 		NavMode.AUTO:
@@ -313,12 +328,22 @@ func _on_toggle_mode() -> void:
 	_auto_pivot_dirty = true
 	_was_flying = false
 	_update_mode_button()
+	_update_horizon_button()
 	_save_settings()
+	if _profile_lock_horizon(_active_profile_name()) and _owning_camera:
+		var vp := EditorInterface.get_editor_viewport_3d(0)
+		if vp != null:
+			var cam := vp.get_camera_3d()
+			if cam != null:
+				_start_roll_unwind(cam)
 
 
 func _on_toggle_horizon(pressed: bool) -> void:
-	_lock_horizon = pressed
+	var prof := _active_profile_name()
+	(_mode_cfg[prof] as Dictionary)["lock_horizon"] = pressed
 	_update_horizon_button()
+	if _settings_popup != null and _settings_popup.visible:
+		_refresh_settings_popup_ui()
 	_save_settings()
 	if pressed and _owning_camera:
 		var vp := EditorInterface.get_editor_viewport_3d(0)
@@ -331,11 +356,18 @@ func _on_toggle_horizon(pressed: bool) -> void:
 func _update_horizon_button() -> void:
 	if _horizon_btn == null:
 		return
-	_horizon_btn.set_pressed_no_signal(_lock_horizon)
-	_horizon_btn.text = "Horizon: ON" if _lock_horizon else "Horizon: OFF"
-	_horizon_btn.icon = _editor_icon("Lock" if _lock_horizon else "Unlock")
-	_horizon_btn.tooltip_text = "Horizon Locked (roll disabled)" if _lock_horizon else "Horizon Free (6DoF roll enabled)"
-	_apply_pill_toggle_style(_horizon_btn, _lock_horizon)
+	var prof := _active_profile_name()
+	var locked := _profile_lock_horizon(prof)
+	var prof_label := "Fly" if prof == "fly" else "Object / Surface"
+	_horizon_btn.set_pressed_no_signal(locked)
+	_horizon_btn.text = "Horizon: ON" if locked else "Horizon: OFF"
+	_horizon_btn.icon = _editor_icon("Lock" if locked else "Unlock")
+	_horizon_btn.tooltip_text = "%s — Horizon %s (click to toggle for %s)" % [
+		prof_label,
+		"Locked" if locked else "Free",
+		prof_label,
+	]
+	_apply_pill_toggle_style(_horizon_btn, locked)
 
 
 func _update_mode_button() -> void:
@@ -345,13 +377,13 @@ func _update_mode_button() -> void:
 	match _nav_mode:
 		NavMode.AUTO:
 			_mode_btn.text = "SM: Auto"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
 		NavMode.OBJECT:
 			_mode_btn.text = "SM: Object"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
 		NavMode.FLY:
 			_mode_btn.text = "SM: Fly"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.7 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
 
 
 func _add_slider_row(parent: VBoxContainer, key: String, title: String, min_v: float, max_v: float, step_v: float) -> Label:
@@ -476,6 +508,33 @@ func _build_settings_popup() -> void:
 	_profile_hint_lbl.add_theme_color_override("font_color", Color(0.82, 0.85, 0.90, 0.68))
 	vbox.add_child(_profile_hint_lbl)
 
+	var hor_row := HBoxContainer.new()
+	hor_row.add_theme_constant_override("separation", 6)
+	var hor_lbl := Label.new()
+	hor_lbl.text = "Horizon"
+	hor_lbl.custom_minimum_size.x = 105
+	hor_row.add_child(hor_lbl)
+
+	_popup_horizon_btn = Button.new()
+	_popup_horizon_btn.toggle_mode = true
+	_popup_horizon_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_popup_horizon_btn.toggled.connect(func(pressed: bool) -> void:
+		if _updating_ui:
+			return
+		(_mode_cfg[_editing_profile] as Dictionary)["lock_horizon"] = pressed
+		_refresh_settings_popup_ui()
+		_update_horizon_button()
+		_save_settings()
+		if pressed and _editing_profile == _active_profile_name() and _owning_camera:
+			var vp := EditorInterface.get_editor_viewport_3d(0)
+			if vp != null:
+				var cam := vp.get_camera_3d()
+				if cam != null:
+					_start_roll_unwind(cam)
+	)
+	hor_row.add_child(_popup_horizon_btn)
+	vbox.add_child(hor_row)
+
 	vbox.add_child(HSeparator.new())
 
 	_add_slider_row(vbox, "pan_speed", "Pan Speed", 0.1, 5.0, 0.05)
@@ -496,6 +555,7 @@ func _build_settings_popup() -> void:
 	reset_btn.pressed.connect(func() -> void:
 		_mode_cfg[_editing_profile] = _default_profile_cfg(_editing_profile)
 		_refresh_settings_popup_ui()
+		_update_horizon_button()
 		_save_settings()
 	)
 	footer.add_child(reset_btn)
@@ -520,6 +580,12 @@ func _refresh_settings_popup_ui() -> void:
 		_zoom_lbl.text = "Zoom Speed" if is_obj else "Forward Speed"
 
 	var cfg: Dictionary = _mode_cfg[_editing_profile]
+	if _popup_horizon_btn != null:
+		var h_locked: bool = cfg["lock_horizon"]
+		_popup_horizon_btn.set_pressed_no_signal(h_locked)
+		_popup_horizon_btn.text = "Locked (ON)" if h_locked else "Free (OFF)"
+		_popup_horizon_btn.icon = _editor_icon("Lock" if h_locked else "Unlock")
+		_apply_pill_toggle_style(_popup_horizon_btn, h_locked)
 	for key_var in _slider_rows.keys():
 		var key: String = str(key_var)
 		var pair: Array = _slider_rows[key]
@@ -776,6 +842,13 @@ func _process(delta: float) -> void:
 	var camera := viewport.get_camera_3d()
 	if camera == null:
 		return
+
+	var cur_prof := _active_profile_name()
+	if cur_prof != _last_active_profile:
+		_last_active_profile = cur_prof
+		_update_horizon_button()
+		if _is_axes_idle() and _profile_lock_horizon(cur_prof) and _owning_camera:
+			_start_roll_unwind(camera)
 
 	if (Input.get_mouse_button_mask() & NAV_MOUSE_MASK) != 0 or _release_requested:
 		if _owning_camera:
@@ -1144,14 +1217,20 @@ func _pivot_screen_offset(camera: Camera3D, viewport: SubViewport, eye: Vector3,
 	return [false, Vector2(nx, ny).length()]
 
 
-func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, rot_rate: float, dt: float, mode_sign: float) -> Basis:
-	if _lock_horizon:
+func _compute_next_basis(basis: Basis, rx: float, ry: float, rz: float, rot_rate: float, dt: float, mode_sign: float, lock_horizon: bool) -> Basis:
+	if lock_horizon:
 		var forward := -basis.z.normalized()
 		var cur_pitch := asin(clampf(forward.y, -1.0, 1.0))
 		var cur_yaw := atan2(-basis.x.z, basis.x.x) if absf(forward.y) > 0.999 else atan2(-forward.x, -forward.z)
+		var level_prev := Basis.from_euler(Vector3(cur_pitch, cur_yaw, 0.0))
+		var cur_roll := atan2(basis.x.dot(level_prev.y), basis.x.dot(level_prev.x))
+		var next_roll := lerpf(cur_roll, 0.0, 1.0 - exp(-ROLL_UNWIND_RATE * dt))
+		if absf(next_roll) < 0.002:
+			next_roll = 0.0
 		var new_pitch := clampf(cur_pitch + (-rx) * mode_sign * rot_rate * dt, -1.535, 1.535)
 		var new_yaw := cur_yaw + (rz * mode_sign * rot_rate * dt)
-		return Basis.from_euler(Vector3(new_pitch, new_yaw, 0.0)).orthonormalized()
+		var next_level := Basis.from_euler(Vector3(new_pitch, new_yaw, 0.0))
+		return (next_level * Basis(Vector3.BACK, next_roll)).orthonormalized()
 
 	var omega := (
 		basis.x.normalized() * ((-rx) * mode_sign)
@@ -1277,7 +1356,7 @@ func _apply_auto(
 		_smoothed_auto_dist = lerpf(_smoothed_auto_dist, target_ref, 1.0 - exp(-12.0 * dt))
 	var ref_dist := _smoothed_auto_dist
 
-	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0)
+	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0, bool(cfg["lock_horizon"]))
 	var new_back := new_basis.z.normalized()
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
@@ -1331,7 +1410,7 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
 
 	var old_basis := _cam_tx.basis
-	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0)
+	var new_basis := _compute_next_basis(old_basis, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, 1.0, bool(cfg["lock_horizon"]))
 	var new_back := new_basis.z.normalized()
 	var q_delta := (new_basis * old_basis.transposed()).orthonormalized().get_rotation_quaternion()
 
@@ -1399,6 +1478,6 @@ func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float
 	var forward_vec := (b.z * (ty * sy_t)) * (BASE_FLY_FWD_SPEED * fwd_speed)
 	var move := (lateral + forward_vec) * (_fly_scale * move_boost * dt)
 	_cam_tx.origin += move
-	_cam_tx.basis = _compute_next_basis(b, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, -1.0)
+	_cam_tx.basis = _compute_next_basis(b, rx * sx_r, ry * sz_r, rz * sy_r, BASE_ROTATE_SPEED * rot_speed, dt, -1.0, bool(cfg["lock_horizon"]))
 	_view_dist = _fly_scale
 	_view_loc = _cam_tx.origin - _cam_tx.basis.z.normalized() * _view_dist

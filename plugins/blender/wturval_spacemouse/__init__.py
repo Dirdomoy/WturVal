@@ -15,7 +15,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 6),
+    "version": (0, 3, 7),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -436,6 +436,9 @@ def _apply_to_viewports(dt: float) -> None:
         return
 
     move_scale = prefs.move_speed * dt
+    pan_mag = math.hypot(tx, tz)
+    pan_boost = 1.0 + prefs.pan_accel * pan_mag * pan_mag
+    fly_boost = 1.0 + prefs.pan_accel * trans_mag * trans_mag
     rot_scale = prefs.rotate_speed * 5.0 * dt
     pan_sx = -1.0 if prefs.invert_pan_x else 1.0
     pan_sy = -1.0 if prefs.invert_pan_y else 1.0
@@ -469,7 +472,7 @@ def _apply_to_viewports(dt: float) -> None:
                     right * (tx * pan_sx)
                     + up * (tz * pan_sz)
                     + back * (ty * pan_sy)
-                ) * (max(rv3d.view_distance, MIN_REF_DIST) * 1.6 * move_scale)
+                ) * (max(rv3d.view_distance, MIN_REF_DIST) * 1.6 * move_scale * fly_boost)
                 new_rot = (q_delta @ rot).normalized()
                 rv3d.view_rotation = new_rot
                 rv3d.view_location = eye - (new_rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
@@ -481,7 +484,7 @@ def _apply_to_viewports(dt: float) -> None:
                 zoom_factor = math.exp(ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 if rv3d.is_perspective:
                     ref_dist = max(rv3d.view_distance, MIN_REF_DIST)
-                    pan_delta = (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    pan_delta = (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
                     dolly_delta = ref_dist * (zoom_factor - 1.0)
                     eye += pan_delta + new_back * dolly_delta
                     new_dist = min(max(rv3d.view_distance + dolly_delta, MIN_REF_DIST), MAX_ORBIT_DIST)
@@ -490,7 +493,7 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_location = eye - new_back * new_dist
                 else:
                     ref_dist = max(rv3d.view_distance, 0.1)
-                    rv3d.view_location += (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    rv3d.view_location += (right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
                     rv3d.view_rotation = new_rot
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
             else:
@@ -515,7 +518,7 @@ def _apply_to_viewports(dt: float) -> None:
                     else:
                         _smoothed_ref_dist += (target_ref_dist - _smoothed_ref_dist) * (1.0 - math.exp(-12.0 * dt))
                     ref_dist = _smoothed_ref_dist
-                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
                     eye = pivot + (q_delta @ (eye - pivot)) + pan_delta
                     dolly_delta = ref_dist * (zoom_factor - 1.0)
                     eye += new_back * dolly_delta
@@ -529,7 +532,7 @@ def _apply_to_viewports(dt: float) -> None:
                     rv3d.view_location = eye - new_back * new_dist
                 else:
                     ref_dist = max(rv3d.view_distance, 0.1)
-                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale)
+                    pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
                     rv3d.view_location = pivot + (q_delta @ (rv3d.view_location - pivot)) + pan_delta
                     rv3d.view_rotation = new_rot
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
@@ -593,6 +596,13 @@ class WturValPreferences(bpy.types.AddonPreferences):
         default=False,
     )
     move_speed: FloatProperty(name="Pan Speed", default=1.0, min=0.05, max=10.0)
+    pan_accel: FloatProperty(
+        name="Pan Accel",
+        description="Non-linear acceleration boost on strong puck deflection (0 = linear)",
+        default=1.8,
+        min=0.0,
+        max=5.0,
+    )
     rotate_speed: FloatProperty(name="Rotate Speed", default=1.0, min=0.05, max=10.0)
     zoom_speed: FloatProperty(name="Zoom Speed", default=1.0, min=0.05, max=10.0)
 
@@ -621,6 +631,7 @@ def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> Non
     layout.prop(prefs, "show_pivot")
     layout.prop(prefs, "lock_horizon")
     layout.prop(prefs, "move_speed")
+    layout.prop(prefs, "pan_accel")
     layout.prop(prefs, "rotate_speed")
     layout.prop(prefs, "zoom_speed")
 
