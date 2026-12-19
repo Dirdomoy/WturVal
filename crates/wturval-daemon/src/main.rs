@@ -511,8 +511,63 @@ fn run_daemon_loop(
     Ok(())
 }
 
+#[cfg(windows)]
+struct SingleInstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl SingleInstanceGuard {
+    fn acquire(name: &str) -> Result<Option<Self>> {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+        };
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        let err = unsafe { GetLastError() };
+        if handle.is_null() {
+            if err == ERROR_ACCESS_DENIED {
+                return Ok(None);
+            }
+            return Err(anyhow::anyhow!("CreateMutexW failed with Win32 error {err}"));
+        }
+        if err == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return Ok(None);
+        }
+        Ok(Some(Self(handle)))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+// shortcut: non-Windows single-instance guard is a no-op, upgrade to flock on macOS Sequoia port
+#[cfg(not(windows))]
+struct SingleInstanceGuard;
+
+#[cfg(not(windows))]
+impl SingleInstanceGuard {
+    fn acquire(_name: &str) -> Result<Option<Self>> {
+        Ok(Some(Self))
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let Some(_instance_guard) = SingleInstanceGuard::acquire("Local\\WturValDaemonSingleInstance")?
+    else {
+        eprintln!("wturval-daemon is already running; exiting duplicate instance.");
+        return Ok(());
+    };
     let config_path = cli.config.unwrap_or_else(default_config_path);
     let cfg = AppConfig::load_or_create(&config_path)?;
 
@@ -538,4 +593,24 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::SingleInstanceGuard;
+
+    #[test]
+    fn test_single_instance_mutex_blocks_duplicate() {
+        let name = format!("Local\\WturValTestMutex_{}", std::process::id());
+        let guard1 = SingleInstanceGuard::acquire(&name)
+            .expect("first acquire should not error")
+            .expect("first acquire should succeed");
+        let dup = SingleInstanceGuard::acquire(&name).expect("duplicate acquire should not error");
+        assert!(dup.is_none(), "second acquire must return None while held");
+        drop(guard1);
+        let guard2 = SingleInstanceGuard::acquire(&name)
+            .expect("re-acquire after drop should not error")
+            .expect("re-acquire after drop should succeed");
+        drop(guard2);
+    }
 }

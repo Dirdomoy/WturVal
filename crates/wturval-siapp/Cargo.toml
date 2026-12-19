@@ -1,0 +1,15 @@
+[package]
+name = "wturval-siapp"
+version = "0.1.0"
+edition = "2021"
+description = "Open-source 3DxWare siappdll.dll replacement for WturVal"
+
+[lib]
+name = "siappdll"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

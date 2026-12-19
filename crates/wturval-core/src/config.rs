@@ -146,6 +146,12 @@ impl ProfileConfig {
         if self.name.eq_ignore_ascii_case("godot") {
             return 38414;
         }
+        if self.name.eq_ignore_ascii_case("plasticity") {
+            return 38415;
+        }
+        if self.name.eq_ignore_ascii_case("nomad sculpt") || self.name.eq_ignore_ascii_case("nomad") {
+            return 38416;
+        }
         default_port
     }
 }
@@ -241,7 +247,7 @@ impl AppConfig {
             name: "Plasticity".to_string(),
             process_names: vec!["Plasticity.exe".to_string(), "Plasticity".to_string()],
             output_mode: OutputMode::Native3d,
-            udp_port: None,
+            udp_port: Some(38415),
             axis: AxisConfig::default(),
             layers: vec![
                 LayerConfig {
@@ -297,7 +303,7 @@ impl AppConfig {
             name: "Nomad Sculpt".to_string(),
             process_names: vec!["Nomad.exe".to_string(), "Nomad Sculpt".to_string()],
             output_mode: OutputMode::Native3d,
-            udp_port: None,
+            udp_port: Some(38416),
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "Sculpt".to_string(),
@@ -437,8 +443,12 @@ mod tests {
         let parsed = AppConfig::from_toml_str(&toml_text).unwrap();
         assert_eq!(parsed, cfg);
 
-        assert_eq!(parsed.match_profile(Some("Plasticity.exe")).name, "Plasticity");
-        assert_eq!(parsed.match_profile(Some("Nomad.exe")).name, "Nomad Sculpt");
+        let p_prof = parsed.match_profile(Some("Plasticity.exe"));
+        assert_eq!(p_prof.name, "Plasticity");
+        assert_eq!(p_prof.effective_udp_port(parsed.udp_port), 38415);
+        let n_prof = parsed.match_profile(Some("Nomad.exe"));
+        assert_eq!(n_prof.name, "Nomad Sculpt");
+        assert_eq!(n_prof.effective_udp_port(parsed.udp_port), 38416);
         let b_prof = parsed.match_profile(Some("blender.exe"));
         assert_eq!(b_prof.name, "Blender");
         assert_eq!(b_prof.effective_udp_port(parsed.udp_port), 38412);

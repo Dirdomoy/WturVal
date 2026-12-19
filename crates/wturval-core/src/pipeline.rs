@@ -94,52 +94,60 @@ impl AxisPipeline {
         let range = (axis_range.max(1)) as f32;
         let dz = cfg.deadzone.clamp(0.0, 0.9);
         let speed = cfg.global_speed.max(0.0);
-        let mut out = [0.0f32; 6];
+        let mut norm = [0.0f32; 6];
 
         for i in 0..6 {
             let centered = (raw[i] as f32) - (self.zero_offset[i] as f32);
-            let norm = (centered / range).clamp(-1.0, 1.0);
-            let abs_v = norm.abs();
-            if abs_v <= dz {
-                continue;
-            }
-
-            // Smoothly remap [deadzone, 1.0] -> [0.0, 1.0] so there is no step jump at the threshold.
-            let rescaled = ((abs_v - dz) / (1.0 - dz)).clamp(0.0, 1.0);
-            let curved = match cfg.curve {
-                ResponseCurve::Linear => rescaled,
-                ResponseCurve::Exponential { power } => rescaled.powf(power.max(0.1)),
-            };
-
-            let signed = norm.signum() * curved * cfg.sensitivity[i] * speed;
-            out[i] = if cfg.invert[i] { -signed } else { signed };
+            norm[i] = (centered / range).clamp(-1.0, 1.0);
         }
 
         if cfg.lock_translation {
-            out[0] = 0.0;
-            out[1] = 0.0;
-            out[2] = 0.0;
+            norm[0..3].fill(0.0);
         }
         if cfg.lock_rotation {
-            out[3] = 0.0;
-            out[4] = 0.0;
-            out[5] = 0.0;
+            norm[3..6].fill(0.0);
         }
         if cfg.dominant_axis {
             let mut max_idx = 0usize;
             let mut max_abs = 0.0f32;
-            for (i, &val) in out.iter().enumerate() {
-                let a = val.abs();
+            for (i, &val) in norm.iter().enumerate() {
+                let a = (val * cfg.sensitivity[i]).abs();
                 if a > max_abs {
                     max_abs = a;
                     max_idx = i;
                 }
             }
             if max_abs > 0.0 {
-                let winner = out[max_idx];
-                out = [0.0; 6];
-                out[max_idx] = winner;
+                let winner = norm[max_idx];
+                norm = [0.0; 6];
+                norm[max_idx] = winner;
+            } else {
+                norm = [0.0; 6];
             }
+        }
+
+        let curve_3d = |v: [f32; 3]| -> [f32; 3] {
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if !len.is_finite() || len <= dz {
+                return [0.0; 3];
+            }
+            // Smoothly remap radial magnitude [deadzone, 1.0] -> [0.0, 1.0] without distorting direction.
+            let rescaled = ((len - dz) / (1.0 - dz)).clamp(0.0, 1.0);
+            let curved = match cfg.curve {
+                ResponseCurve::Linear => rescaled,
+                ResponseCurve::Exponential { power } => rescaled.powf(power.max(0.1)),
+            };
+            let gain = curved / len;
+            [v[0] * gain, v[1] * gain, v[2] * gain]
+        };
+        let t = curve_3d([norm[0], norm[1], norm[2]]);
+        let r = curve_3d([norm[3], norm[4], norm[5]]);
+        let curved6 = [t[0], t[1], t[2], r[0], r[1], r[2]];
+
+        let mut out = [0.0f32; 6];
+        for i in 0..6 {
+            let signed = curved6[i] * cfg.sensitivity[i] * speed;
+            out[i] = if cfg.invert[i] { -signed } else { signed };
         }
 
         AxisValues::from_array(out)
@@ -163,10 +171,20 @@ mod tests {
         let at_edge = pipe.process([35, 0, 0, 0, 0, 0], &cfg, 350);
         assert_eq!(at_edge.tx, 0.0);
 
-        // Full deflection -> 1.0
-        let full = pipe.process([350, -350, 0, 0, 0, 0], &cfg, 350);
-        assert!((full.tx - 1.0).abs() < 1e-5);
-        assert!((full.ty + 1.0).abs() < 1e-5);
+        // Single-axis full deflection -> 1.0
+        let single = pipe.process([350, 0, 0, 0, -350, 0], &cfg, 350);
+        assert!((single.tx - 1.0).abs() < 1e-5);
+        assert!((single.ry + 1.0).abs() < 1e-5);
+
+        // Full 45° diagonal stays on the unit sphere (no √2 corner boost)
+        let diag = pipe.process([350, -350, 0, 0, 0, 0], &cfg, 350);
+        assert!((diag.tx.hypot(diag.ty) - 1.0).abs() < 1e-5);
+        assert!((diag.tx - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+        assert!((diag.ty + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-5);
+
+        // Cross-axis notch check: ty alone is below deadzone, but 3D norm exceeds it
+        let off_axis = pipe.process([200, 10, 0, 0, 0, 0], &cfg, 350);
+        assert!(off_axis.ty > 0.0);
 
         // Midpoint past deadzone: norm = 0.55 => (0.55 - 0.1) / 0.9 = 0.5
         let mid = pipe.process([192, 0, 0, 0, 0, 0], &cfg, 350);
@@ -186,9 +204,24 @@ mod tests {
         };
 
         // 0.5^2 = 0.25; * sens(2.0) * speed(0.5) = 0.25; inverted => -0.25
-        let v = pipe.process([175, -175, 0, 0, 0, 0], &cfg, 350);
+        let v = pipe.process([175, 0, 0, 0, -175, 0], &cfg, 350);
         assert!((v.tx + 0.25).abs() < 1e-5);
-        assert!((v.ty + 0.125).abs() < 1e-5);
+        assert!((v.ry + 0.125).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_isotropic_3d_angle_preservation() {
+        let pipe = AxisPipeline::new();
+        let cfg = AxisConfig {
+            deadzone: 0.04,
+            curve: ResponseCurve::Exponential { power: 2.0 },
+            ..Default::default()
+        };
+
+        // T = (0.6, 0.2, 0) ratio 3:1; R = (0, -0.3, 0.6) ratio -1:2
+        let v = pipe.process([210, 70, 0, 0, -105, 210], &cfg, 350);
+        assert!((v.tx / v.ty - 3.0).abs() < 1e-5);
+        assert!((v.rz / v.ry + 2.0).abs() < 1e-5);
     }
 
     #[test]

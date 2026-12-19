@@ -1,0 +1,15 @@
+[package]
+name = "wturval-navlib"
+version = "0.1.0"
+edition = "2021"
+description = "Open-source TDxNavLib.dll replacement for Nomad Sculpt and NavLib apps"
+
+[lib]
+name = "TDxNavLib"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

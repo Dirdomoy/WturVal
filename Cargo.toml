@@ -4,4 +4,6 @@ members = [
     "crates/wturval-core",
     "crates/wturval-cli",
     "crates/wturval-daemon",
+    "crates/wturval-siapp",
+    "crates/wturval-navlib",
 ]
