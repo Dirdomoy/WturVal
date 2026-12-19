@@ -70,7 +70,9 @@ pub struct ScreensaverConfig {
     pub start_after_secs: u64,
     /// Slide switch interval in seconds.
     pub interval_secs: u64,
-    /// Image file or folder paths to cycle through.
+    /// Maximum frame rate for animated GIF/video screensavers (1..=15 FPS).
+    pub max_fps: u8,
+    /// Image, GIF, video file, or folder paths to cycle through.
     pub paths: Vec<String>,
 }
 
@@ -80,6 +82,7 @@ impl Default for ScreensaverConfig {
             enabled: false,
             start_after_secs: 240,
             interval_secs: 15,
+            max_fps: 12,
             paths: Vec::new(),
         }
     }

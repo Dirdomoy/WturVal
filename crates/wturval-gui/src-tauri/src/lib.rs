@@ -359,69 +359,157 @@ fn detect_nomad_dir() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-#[tauri::command]
-fn load_config() -> Result<ConfigPayload, String> {
-    let path = default_config_path();
-    let config = AppConfig::load_or_create(&path).map_err(|e| format!("{e:#}"))?;
-    Ok(ConfigPayload {
-        path: path.to_string_lossy().to_string(),
-        config,
-    })
-}
-
-#[tauri::command]
-fn save_config(config: AppConfig) -> Result<SaveResult, String> {
-    let path = default_config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{e}"))?;
+fn find_daemon_binary() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "wturval-daemon.exe"
+    } else {
+        "wturval-daemon"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
     }
-    let toml_text = config.to_toml_string().map_err(|e| format!("{e:#}"))?;
-    fs::write(&path, toml_text).map_err(|e| format!("{e}"))?;
-    let reloaded = http_local_request("POST", "/config/reload", Some("{}"), 250).is_some();
-    Ok(SaveResult {
-        saved: true,
-        daemon_reloaded: reloaded,
+    if let Some(root) = repo_root_hint() {
+        for profile in ["release", "debug"] {
+            let p = root.join("target").join(profile).join(exe_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn load_config() -> Result<ConfigPayload, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let path = default_config_path();
+        let config = AppConfig::load_or_create(&path).map_err(|e| format!("{e:#}"))?;
+        Ok(ConfigPayload {
+            path: path.to_string_lossy().to_string(),
+            config,
+        })
     })
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 #[tauri::command]
-fn get_daemon_status() -> Option<DaemonStatus> {
-    let body = http_local_request("GET", "/status", None, 200)?;
-    serde_json::from_str::<DaemonStatus>(&body).ok()
-}
-
-#[tauri::command]
-fn daemon_control(action: String, value: Option<f32>) -> Result<bool, String> {
-    let payload = serde_json::json!({
-        "action": action,
-        "value": value,
+async fn save_config(config: AppConfig) -> Result<SaveResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = default_config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{e}"))?;
+        }
+        let toml_text = config.to_toml_string().map_err(|e| format!("{e:#}"))?;
+        fs::write(&path, toml_text).map_err(|e| format!("{e}"))?;
+        let reloaded = http_local_request("POST", "/config/reload", Some("{}"), 250).is_some();
+        Ok(SaveResult {
+            saved: true,
+            daemon_reloaded: reloaded,
+        })
     })
-    .to_string();
-    Ok(http_local_request("POST", "/control", Some(&payload), 250).is_some())
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 #[tauri::command]
-fn render_lcd_preview(
+async fn get_daemon_status() -> Option<DaemonStatus> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let body = http_local_request("GET", "/status", None, 200)?;
+        serde_json::from_str::<DaemonStatus>(&body).ok()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+async fn daemon_control(action: String, value: Option<f32>) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = serde_json::json!({
+            "action": action,
+            "value": value,
+        })
+        .to_string();
+        Ok(http_local_request("POST", "/control", Some(&payload), 250).is_some())
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
+}
+
+#[tauri::command]
+async fn start_daemon() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        if http_local_request("GET", "/status", None, 150).is_some() {
+            return Ok("Демон уже запущен".to_string());
+        }
+        let exe = find_daemon_binary().ok_or_else(|| {
+            "Не найден wturval-daemon.exe. Соберите его: cargo build --release -p wturval-daemon"
+                .to_string()
+        })?;
+        let mut cmd = std::process::Command::new(&exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Не удалось запустить {}: {e}", exe.display()))?;
+
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(150));
+            if http_local_request("GET", "/status", None, 150).is_some() {
+                return Ok("Демон запущен".to_string());
+            }
+        }
+        Ok("Команда запуска отправлена (ожидаем готовности IPC)".to_string())
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
+}
+
+#[tauri::command]
+async fn stop_daemon() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let payload = r#"{"action":"shutdown"}"#;
+        Ok(http_local_request("POST", "/control", Some(payload), 250).is_some())
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
+}
+
+#[tauri::command]
+async fn render_lcd_preview(
     profile_idx: usize,
     layer_idx: usize,
     config: AppConfig,
 ) -> Result<String, String> {
-    if config.profiles.is_empty() {
-        return Err("В конфиге нет ни одного профиля".to_string());
-    }
-    let p_idx = profile_idx.min(config.profiles.len() - 1);
-    let profile = &config.profiles[p_idx];
-    let l_idx = layer_idx.min(profile.layers.len().saturating_sub(1));
-    let layer = profile
-        .layers
-        .get(l_idx)
-        .ok_or_else(|| "В профиле нет ни одного слоя".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if config.profiles.is_empty() {
+            return Err("В конфиге нет ни одного профиля".to_string());
+        }
+        let p_idx = profile_idx.min(config.profiles.len() - 1);
+        let profile = &config.profiles[p_idx];
+        let l_idx = layer_idx.min(profile.layers.len().saturating_sub(1));
+        let layer = profile
+            .layers
+            .get(l_idx)
+            .ok_or_else(|| "В профиле нет ни одного слоя".to_string())?;
 
-    let status = hud_status_from_profile(profile, l_idx, true);
-    let cells = cells_from_layer(layer);
-    let png = render_grid_png(&status, &cells, &config.lcd, config.lcd.soft_brightness)
-        .map_err(|e| format!("{e:#}"))?;
-    Ok(format!("data:image/png;base64,{}", BASE64.encode(png)))
+        let status = hud_status_from_profile(profile, l_idx, true);
+        let cells = cells_from_layer(layer);
+        let png = render_grid_png(&status, &cells, &config.lcd, config.lcd.soft_brightness)
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(format!("data:image/png;base64,{}", BASE64.encode(png)))
+    })
+    .await
+    .map_err(|e| format!("{e}"))?
 }
 
 #[tauri::command]
@@ -430,7 +518,13 @@ fn list_button_catalog() -> Vec<ButtonMeta> {
 }
 
 #[tauri::command]
-fn inspect_integrations() -> Vec<IntegrationStatus> {
+async fn inspect_integrations() -> Vec<IntegrationStatus> {
+    tauri::async_runtime::spawn_blocking(inspect_integrations_sync)
+        .await
+        .unwrap_or_default()
+}
+
+fn inspect_integrations_sync() -> Vec<IntegrationStatus> {
     // 1. Blender
     let blender_dirs = detect_blender_addons_dirs();
     let blender_target = blender_dirs.first().cloned();
@@ -538,7 +632,13 @@ fn inspect_integrations() -> Vec<IntegrationStatus> {
 }
 
 #[tauri::command]
-fn install_integration(target: String, target_path: Option<String>) -> Result<String, String> {
+async fn install_integration(target: String, target_path: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || install_integration_sync(target, target_path))
+        .await
+        .map_err(|e| format!("{e}"))?
+}
+
+fn install_integration_sync(target: String, target_path: Option<String>) -> Result<String, String> {
     match target.as_str() {
         "blender" => {
             let addons_dir = target_path
@@ -622,6 +722,8 @@ pub fn run() {
             save_config,
             get_daemon_status,
             daemon_control,
+            start_daemon,
+            stop_daemon,
             render_lcd_preview,
             list_button_catalog,
             inspect_integrations,

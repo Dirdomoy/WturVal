@@ -19,24 +19,34 @@ pub enum IdleTransition {
     WakeUp,
 }
 
-fn is_supported_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg"))
-        .unwrap_or(false)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Gif,
+    Video,
+}
+
+pub fn media_kind(path: &Path) -> Option<MediaKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" => Some(MediaKind::Image),
+        "gif" => Some(MediaKind::Gif),
+        "mp4" | "webm" | "mkv" | "mov" | "avi" => Some(MediaKind::Video),
+        _ => None,
+    }
 }
 
 fn collect_slides(paths: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for raw in paths {
         let p = Path::new(raw);
-        if p.is_file() && is_supported_image(p) {
+        if p.is_file() && media_kind(p).is_some() {
             out.push(p.to_path_buf());
         } else if p.is_dir() {
             if let Ok(entries) = fs::read_dir(p) {
                 let mut dir_imgs: Vec<PathBuf> = entries
                     .filter_map(|e| e.ok().map(|de| de.path()))
-                    .filter(|path| path.is_file() && is_supported_image(path))
+                    .filter(|path| path.is_file() && media_kind(path).is_some())
                     .collect();
                 dir_imgs.sort();
                 out.extend(dir_imgs);
@@ -143,6 +153,7 @@ mod tests {
             enabled: true,
             start_after_secs: 180,
             interval_secs: 15,
+            max_fps: 12,
             paths: vec![],
         };
 

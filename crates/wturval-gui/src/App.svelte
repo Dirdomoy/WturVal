@@ -61,6 +61,17 @@
       </span>
     </div>
 
+    {#if !store.daemon}
+      <button
+        type="button"
+        class="btn-primary w-full py-1.5"
+        disabled={store.daemonBusy}
+        onclick={() => store.launchDaemon()}
+      >
+        {store.daemonBusy ? 'Запуск...' : 'Запустить демон'}
+      </button>
+    {/if}
+
     <!-- Profile selector -->
     {#if store.config}
       <div class="panel-inset p-2.5 space-y-2">

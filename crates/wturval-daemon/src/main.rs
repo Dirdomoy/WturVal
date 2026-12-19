@@ -1,6 +1,7 @@
 mod idle;
 mod input;
 mod ipc;
+mod media;
 mod tray;
 mod window;
 
@@ -25,9 +26,10 @@ use wturval_core::lcd_render::{
 };
 use wturval_core::pipeline::{AxisPipeline, AxisValues};
 
-use crate::idle::{IdleManager, IdlePhase, IdleTransition};
+use crate::idle::{media_kind, IdleManager, IdlePhase, IdleTransition, MediaKind};
 use crate::input::InputEmulator;
 use crate::ipc::{spawn_ipc_server, DaemonStatusSnapshot, IpcCommand};
+use crate::media::MediaPlayer;
 
 #[derive(Parser)]
 #[command(name = "wturval-daemon", about = "Background daemon for WturVal SpaceMouse Enterprise")]
@@ -348,6 +350,7 @@ fn run_daemon_loop(
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
+    let mut media_player: Option<MediaPlayer> = None;
 
     println!(
         "wturval-daemon started (config: {})",
@@ -372,10 +375,12 @@ fn run_daemon_loop(
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 IpcCommand::ShowTextWidget { title, lines } => {
+                    media_player = None;
                     state.display_override = DisplayOverride::TextWidget { title, lines };
                     apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
                 }
                 IpcCommand::ClearWidget => {
+                    media_player = None;
                     state.display_override = DisplayOverride::None;
                     apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
                 }
@@ -394,6 +399,7 @@ fn run_daemon_loop(
                     apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
                 }
                 IpcCommand::NextLayer => {
+                    media_player = None;
                     let len = state.profile_mut_and_layer().0.layers.len().max(1);
                     state.layer_idx = (state.layer_idx + 1) % len;
                     state.display_override = DisplayOverride::None;
@@ -401,9 +407,12 @@ fn run_daemon_loop(
                 }
                 IpcCommand::SetSoftBrightness(val) => {
                     state.soft_brightness = val.clamp(0.05, 1.0);
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    if media_player.is_none() {
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    }
                 }
                 IpcCommand::Shutdown => {
+                    media_player = None;
                     shutdown.store(true, Ordering::Relaxed);
                 }
             }
@@ -486,6 +495,7 @@ fn run_daemon_loop(
                         if user_active
                             && matches!(idle_mgr.on_activity(Instant::now()), IdleTransition::WakeUp)
                         {
+                            media_player = None;
                             if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
                                 state.display_override = DisplayOverride::None;
                             }
@@ -552,13 +562,40 @@ fn run_daemon_loop(
 
         match idle_mgr.tick(Instant::now(), &state.cfg.lcd, &state.cfg.screensaver) {
             IdleTransition::ShowScreensaver(path) => {
-                state.display_override = DisplayOverride::Screensaver(path);
-                apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                media_player = None;
+                state.display_override = DisplayOverride::Screensaver(path.clone());
+                if matches!(media_kind(&path), Some(MediaKind::Gif | MediaKind::Video)) {
+                    if let Some(ref h) = hid {
+                        let _ = h.set_lcd_brightness(state.hw_backlight_percent(false));
+                    }
+                    media_player = MediaPlayer::open(&path, state.cfg.screensaver.max_fps);
+                    if media_player.is_none() {
+                        eprintln!("[LCD] Failed to open animated screensaver: {}", path.display());
+                    }
+                } else {
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                }
             }
             IdleTransition::EnterSleep { .. } => {
+                media_player = None;
                 apply_lcd_frame(&state, hid.as_ref(), &mut lcd, true);
             }
             IdleTransition::WakeUp | IdleTransition::None => {}
+        }
+
+        if matches!(idle_mgr.phase(), IdlePhase::Screensaver { .. }) {
+            if let Some(ref mut player) = media_player {
+                if let Some(bmp) = player.poll_frame(Instant::now(), state.soft_brightness) {
+                    if lcd.is_none() {
+                        lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
+                    }
+                    if let Some(ref dev) = lcd {
+                        if dev.send_bitmap(&bmp).is_err() {
+                            lcd = None;
+                        }
+                    }
+                }
+            }
         }
 
         sync_snapshot(

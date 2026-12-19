@@ -248,9 +248,9 @@
     <section class="panel p-4 space-y-3">
       <div class="flex items-center justify-between">
         <div>
-          <h3 class="text-[14px] font-semibold">Скринсейвер и слайдшоу</h3>
+          <h3 class="text-[14px] font-semibold">Скринсейвер, GIF и видео</h3>
           <p class="text-[12px] text-[var(--text-secondary)]">
-            Защита от остаточного изображения при простое — смена картинок перед уходом в сон
+            Поддерживаются JPG, PNG, GIF и видео (MP4, WebM, MKV, MOV, AVI) — кадры автоматически сжимаются под 640×150 для USB-шины
           </p>
         </div>
         <label class="flex items-center gap-2 cursor-pointer text-[12.5px]">
@@ -259,7 +259,7 @@
         </label>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
           <label class="field-label" for="ss-start">Запуск через (сек)</label>
           <input
@@ -282,13 +282,27 @@
             bind:value={cfg.screensaver.interval_secs}
           />
         </div>
+        <div>
+          <div class="flex justify-between text-[11px] font-semibold text-[var(--text-secondary)] mb-1.5">
+            <span>Макс. FPS анимации</span>
+            <span class="tabular-nums text-[var(--text-primary)]">{cfg.screensaver.max_fps ?? 12} FPS</span>
+          </div>
+          <input
+            type="range"
+            class="w-full mt-1"
+            min="1"
+            max="15"
+            step="1"
+            bind:value={cfg.screensaver.max_fps}
+          />
+        </div>
       </div>
 
       <div class="flex gap-2">
         <input
           class="field flex-1"
           type="text"
-          placeholder="Путь к JPG/PNG или папке (например: D:\Wallpapers\LCD)"
+          placeholder="Путь к JPG / PNG / GIF / MP4 или папке (например: D:\Wallpapers\LCD)"
           bind:value={newPathInput}
           onkeydown={(e) => {
             if (e.key === 'Enter') addScreensaverPath();
@@ -298,6 +312,10 @@
           Добавить
         </button>
       </div>
+
+      <p class="text-[11px] text-[var(--text-muted)]">
+        Видеопоток читается на лету через ffmpeg (если установлен в PATH) без загрузки файла в память, при ≤15 FPS и ~600 КБ ОЗУ.
+      </p>
 
       {#if cfg.screensaver.paths.length > 0}
         <ul class="space-y-1.5">
@@ -316,7 +334,7 @@
         </ul>
       {:else}
         <p class="text-[12px] text-[var(--text-muted)]">
-          Список пуст — добавьте один файл или папку с изображениями.
+          Список пуст — добавьте картинку, GIF, видео или папку.
         </p>
       {/if}
     </section>

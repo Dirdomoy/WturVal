@@ -20,16 +20,36 @@
       <button type="button" class="btn-secondary" disabled={!d} onclick={() => store.sendControl('next_layer')}>
         Следующий слой
       </button>
+      {#if d}
+        <button
+          type="button"
+          class="btn-danger"
+          disabled={store.daemonBusy}
+          onclick={() => store.haltDaemon()}
+        >
+          {store.daemonBusy ? 'Остановка...' : 'Остановить демон'}
+        </button>
+      {/if}
     </div>
   </div>
 
   {#if !d}
-    <section class="panel p-5 space-y-1.5">
-      <div class="text-[14px] font-semibold text-[#fcd34d]">Демон сейчас не запущен</div>
-      <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Запустите <code class="font-[var(--font-mono)] text-[var(--text-primary)]">wturval-daemon.exe</code>,
-        чтобы видеть статус HID/LCD, активное окно и движение осей. Редактирование и сохранение конфига работают и без него.
-      </p>
+    <section class="panel p-5 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-1">
+        <div class="text-[14px] font-semibold text-[#fcd34d]">Демон сейчас не запущен</div>
+        <p class="text-[12.5px] text-[var(--text-secondary)]">
+          Запустите <code class="font-[var(--font-mono)] text-[var(--text-primary)]">wturval-daemon.exe</code>,
+          чтобы видеть статус HID/LCD, активное окно и движение осей. Редактирование и сохранение конфига работают и без него.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="btn-primary"
+        disabled={store.daemonBusy}
+        onclick={() => store.launchDaemon()}
+      >
+        {store.daemonBusy ? 'Запуск...' : 'Запустить демон'}
+      </button>
     </section>
   {/if}
 

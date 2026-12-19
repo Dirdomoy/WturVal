@@ -6,6 +6,8 @@ import {
   loadConfig,
   renderLcdPreview,
   saveConfig,
+  startDaemon,
+  stopDaemon,
 } from './api';
 import type {
   AppConfig,
@@ -47,6 +49,7 @@ export class AppStore {
   lcdPreviewUrl = $state<string | null>(null);
   loading = $state<boolean>(true);
   saving = $state<boolean>(false);
+  daemonBusy = $state<boolean>(false);
   toast = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   loadError = $state<string | null>(null);
 
@@ -127,8 +130,12 @@ export class AppStore {
     const tick = async () => {
       if (this.stopped) return;
       this.daemon = await getDaemonStatus();
-      const fast = this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes';
-      this.pollTimer = setTimeout(tick, fast ? 120 : 800);
+      const delay = this.daemon === null
+        ? 1500
+        : this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes'
+          ? 120
+          : 800;
+      this.pollTimer = setTimeout(tick, delay);
     };
     void tick();
   }
@@ -183,6 +190,34 @@ export class AppStore {
     const ok = await daemonControl(action, value);
     if (!ok) {
       this.notify('warn', 'Демон не отвечает на 127.0.0.1:38413');
+    }
+  }
+
+  async launchDaemon(): Promise<void> {
+    if (this.daemonBusy) return;
+    this.daemonBusy = true;
+    try {
+      const msg = await startDaemon();
+      this.daemon = await getDaemonStatus();
+      this.notify(this.daemon ? 'ok' : 'warn', msg);
+    } catch (e) {
+      this.notify('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      this.daemonBusy = false;
+    }
+  }
+
+  async haltDaemon(): Promise<void> {
+    if (this.daemonBusy) return;
+    this.daemonBusy = true;
+    try {
+      await stopDaemon();
+      this.daemon = null;
+      this.notify('warn', 'Демон остановлен');
+    } catch (e) {
+      this.notify('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      this.daemonBusy = false;
     }
   }
 

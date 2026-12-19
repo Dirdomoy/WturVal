@@ -60,6 +60,7 @@ const FALLBACK_CONFIG: AppConfig = {
     enabled: false,
     start_after_secs: 240,
     interval_secs: 15,
+    max_fps: 12,
     paths: [],
   },
   long_press_ms: 450,
@@ -137,6 +138,16 @@ export async function getDaemonStatus(): Promise<DaemonStatus | null> {
 export async function daemonControl(action: string, value?: number): Promise<boolean> {
   if (!isTauri()) return false;
   return invoke<boolean>('daemon_control', { action, value: value ?? null });
+}
+
+export async function startDaemon(): Promise<string> {
+  if (!isTauri()) return 'Демо: запуск демона недоступен вне Tauri';
+  return invoke<string>('start_daemon');
+}
+
+export async function stopDaemon(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>('stop_daemon');
 }
 
 export async function renderLcdPreview(

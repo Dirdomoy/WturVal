@@ -36,6 +36,76 @@ pub fn scale_rgb_to_bgr565(r: u8, g: u8, b: u8, soft_brightness: f32) -> u16 {
     rgb_to_bgr565(sr, sg, sb)
 }
 
+/// Lazy frame-by-frame GIF decoder that scales each frame to 640x150 and loops on EOF
+/// with constant memory usage regardless of GIF length.
+pub struct GifFrameStream {
+    path: std::path::PathBuf,
+    frames: image::Frames<'static>,
+}
+
+impl GifFrameStream {
+    pub fn open(path: &Path) -> Result<Self> {
+        let frames = open_gif_frames(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            frames,
+        })
+    }
+
+    pub fn next_frame(&mut self, soft_brightness: f32) -> Result<(Vec<u16>, std::time::Duration)> {
+        let frame = match self.frames.next() {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return Err(anyhow::anyhow!("GIF frame decode error: {e}")),
+            None => {
+                self.frames = open_gif_frames(&self.path)?;
+                self.frames
+                    .next()
+                    .context("GIF contains no frames")?
+                    .context("GIF frame decode error")?
+            }
+        };
+        let (num, den) = frame.delay().numer_denom_ms();
+        let delay_ms = num.checked_div(den).map(|ms| ms.max(16)).unwrap_or(100);
+        let rgba = frame.into_buffer();
+        let resized = image::imageops::resize(
+            &rgba,
+            LCD_WIDTH as u32,
+            LCD_HEIGHT as u32,
+            FilterType::Triangle,
+        );
+        let mut out = Vec::with_capacity(LCD_PIXEL_COUNT);
+        for px in resized.pixels() {
+            let a = (px[3] as f32) / 255.0;
+            let r = ((px[0] as f32) * a).round() as u8;
+            let g = ((px[1] as f32) * a).round() as u8;
+            let b = ((px[2] as f32) * a).round() as u8;
+            out.push(scale_rgb_to_bgr565(r, g, b, soft_brightness));
+        }
+        Ok((out, std::time::Duration::from_millis(delay_ms as u64)))
+    }
+}
+
+fn open_gif_frames(path: &Path) -> Result<image::Frames<'static>> {
+    use image::AnimationDecoder;
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open GIF {}", path.display()))?;
+    let reader = std::io::BufReader::new(file);
+    let decoder = image::codecs::gif::GifDecoder::new(reader)
+        .with_context(|| format!("failed to decode GIF header {}", path.display()))?;
+    Ok(decoder.into_frames())
+}
+
+/// Converts a raw RGB24 640x150 frame into a BGR565 buffer with Silent PWM brightness scaling.
+/// Short input buffers are safely zero-padded; extra trailing bytes are ignored.
+pub fn rgb24_to_bgr565(rgb: &[u8], soft_brightness: f32) -> Vec<u16> {
+    let mut out = Vec::with_capacity(LCD_PIXEL_COUNT);
+    for px in rgb.as_chunks::<3>().0.iter().take(LCD_PIXEL_COUNT) {
+        out.push(scale_rgb_to_bgr565(px[0], px[1], px[2], soft_brightness));
+    }
+    out.resize(LCD_PIXEL_COUNT, 0);
+    out
+}
+
 /// Loads an image, stretches it to 640x150 without cropping, applies software brightness
 /// (for Silent PWM), and returns a BGR565 pixel buffer.
 pub fn image_to_bgr565_stretched(path: &Path, soft_brightness: f32) -> Result<Vec<u16>> {

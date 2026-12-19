@@ -32,6 +32,7 @@ export interface ScreensaverConfig {
   enabled: boolean;
   start_after_secs: number;
   interval_secs: number;
+  max_fps: number;
   paths: string[];
 }
 
