@@ -14,6 +14,10 @@ const BASE_PAN_SPEED := 2.0
 const BASE_FLY_FWD_SPEED := 2.4
 const BASE_ROTATE_SPEED := 5.0
 const BASE_ZOOM_SPEED := 3.5
+const WASD_SPEED_MULT := 1.4
+const ZOOM_FREELOOK_MULTIPLIER := 1.08
+const ZOOM_FREELOOK_MIN := 0.01
+const ZOOM_FREELOOK_MAX := 10000.0
 const NAV_MOUSE_MASK := MOUSE_BUTTON_MASK_RIGHT | MOUSE_BUTTON_MASK_MIDDLE
 const NAV_MOUSE_BUTTONS := [
 	MOUSE_BUTTON_RIGHT,
@@ -43,6 +47,13 @@ const RETICLE_DIRS_8 := [
 ]
 
 enum NavMode { AUTO, OBJECT, FLY }
+
+class _PreProcessSync extends Node:
+	var sync_cb: Callable
+
+	func _process(_delta: float) -> void:
+		if sync_cb.is_valid():
+			sync_cb.call()
 
 var _udp := PacketPeerUDP.new()
 var _listening := false
@@ -75,11 +86,19 @@ var _has_smoothed_pivot := false
 var _was_idle := true
 var _auto_surface_pivot := Vector3.INF
 var _auto_pivot_dirty := true
+var _auto_free_space_pivot := false
 var _last_auto_sel_key := 0
 var _last_auto_sel_center := Vector3.INF
 var _smoothed_auto_dist := 5.0
 var _fly_scale := 6.0
 var _was_flying := false
+var _freelook_offset := Vector3.ZERO
+var _freelook_base_tx := Transform3D.IDENTITY
+var _applied_freelook_tx := Transform3D.IDENTITY
+var _has_freelook_base := false
+var _freelook_speed := 5.0
+var _last_ed_base_speed := 5.0
+var _pre_sync_node: _PreProcessSync
 var _trimesh_cache: Dictionary = {}
 
 var _lmb_down_pos := Vector2.ZERO
@@ -213,6 +232,12 @@ func _enter_tree() -> void:
 	process_priority = 1000
 	set_input_event_forwarding_always_enabled()
 	_load_settings()
+	_last_ed_base_speed = _read_editor_freelook_base_speed()
+	_freelook_speed = _last_ed_base_speed
+	_pre_sync_node = _PreProcessSync.new()
+	_pre_sync_node.sync_cb = _on_pre_viewport_process
+	_pre_sync_node.process_priority = -1000
+	add_child(_pre_sync_node)
 	_start_udp(DEFAULT_PORT)
 
 	var ed_scale := EditorInterface.get_editor_scale()
@@ -249,11 +274,19 @@ func _enter_tree() -> void:
 
 
 func _exit_tree() -> void:
+	if _pre_sync_node != null:
+		_pre_sync_node.sync_cb = Callable()
+		_pre_sync_node.queue_free()
+		_pre_sync_node = null
 	var vp := EditorInterface.get_editor_viewport_3d(0)
 	if vp != null:
 		var cam := vp.get_camera_3d()
 		if cam != null:
+			if _has_freelook_base and cam.global_transform.is_equal_approx(_freelook_base_tx):
+				cam.global_transform = _applied_freelook_tx
 			_set_render_camera_tx(cam, cam.global_transform)
+	_has_freelook_base = false
+	_freelook_offset = Vector3.ZERO
 	_owning_camera = false
 	_has_view_state = false
 	_unwinding_roll = false
@@ -265,6 +298,7 @@ func _exit_tree() -> void:
 	_was_idle = true
 	_auto_surface_pivot = Vector3.INF
 	_auto_pivot_dirty = true
+	_auto_free_space_pivot = false
 	_last_auto_sel_key = 0
 	_last_auto_sel_center = Vector3.INF
 	_smoothed_auto_dist = 5.0
@@ -377,13 +411,13 @@ func _update_mode_button() -> void:
 	match _nav_mode:
 		NavMode.AUTO:
 			_mode_btn.text = "SM: Auto"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Auto: AutoSurface when selected, Fly when unselected" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.11 (UDP %d — %s) | Auto: AutoSurface when selected, WASD+QE (+RMB look) when unselected" % [DEFAULT_PORT, status]
 		NavMode.OBJECT:
 			_mode_btn.text = "SM: Object"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.11 (UDP %d — %s) | Object: always orbit" % [DEFAULT_PORT, status]
 		NavMode.FLY:
 			_mode_btn.text = "SM: Fly"
-			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.8 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
+			_mode_btn.tooltip_text = "WturVal SpaceMouse v0.3.11 (UDP %d — %s) | Fly: always fly camera" % [DEFAULT_PORT, status]
 
 
 func _add_slider_row(parent: VBoxContainer, key: String, title: String, min_v: float, max_v: float, step_v: float) -> Label:
@@ -495,7 +529,7 @@ func _build_settings_popup() -> void:
 	tabs.add_child(_tab_obj_btn)
 
 	_tab_fly_btn = Button.new()
-	_tab_fly_btn.text = "Fly"
+	_tab_fly_btn.text = "Fly / WASD"
 	_tab_fly_btn.toggle_mode = true
 	_tab_fly_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tab_fly_btn.pressed.connect(func() -> void:
@@ -574,7 +608,7 @@ func _refresh_settings_popup_ui() -> void:
 		_profile_hint_lbl.text = (
 			"Used in SM: Object & SM: Auto (selected)"
 			if is_obj
-			else "Used in SM: Fly & SM: Auto (unselected)"
+			else "Used in SM: Auto (WASD / RMB) & SM: Fly"
 		)
 	if _zoom_lbl != null:
 		_zoom_lbl.text = "Zoom Speed" if is_obj else "Forward Speed"
@@ -667,6 +701,60 @@ func _godot_level_tx(tx: Transform3D) -> Transform3D:
 	return Transform3D(Basis.from_euler(Vector3(e.x, e.y, 0.0)).orthonormalized(), tx.origin)
 
 
+func _read_editor_freelook_base_speed() -> float:
+	var es := EditorInterface.get_editor_settings()
+	if es != null and es.has_setting("editors/3d/freelook/freelook_base_speed"):
+		return maxf(float(es.get_setting("editors/3d/freelook/freelook_base_speed")), ZOOM_FREELOOK_MIN)
+	return 5.0
+
+
+func _read_editor_freelook_scheme() -> int:
+	var es := EditorInterface.get_editor_settings()
+	if es != null and es.has_setting("editors/3d/freelook/freelook_navigation_scheme"):
+		return int(es.get_setting("editors/3d/freelook/freelook_navigation_scheme"))
+	return 0
+
+
+func _read_editor_freelook_zoom_link() -> bool:
+	var es := EditorInterface.get_editor_settings()
+	if es != null and es.has_setting("editors/3d/freelook/freelook_speed_zoom_link"):
+		return bool(es.get_setting("editors/3d/freelook/freelook_speed_zoom_link"))
+	return false
+
+
+func _is_freelook_active() -> bool:
+	var mask := Input.get_mouse_button_mask()
+	if (mask & MOUSE_BUTTON_MASK_RIGHT) != 0:
+		return true
+	return Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (mask & MOUSE_BUTTON_MASK_LEFT) == 0
+
+
+func _on_pre_viewport_process() -> void:
+	if not _has_freelook_base:
+		return
+	var vp := EditorInterface.get_editor_viewport_3d(0)
+	if vp == null:
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+		return
+	var camera := vp.get_camera_3d()
+	if camera == null:
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+		return
+	if not camera.global_transform.is_equal_approx(_applied_freelook_tx):
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+		return
+	if _is_freelook_active():
+		camera.global_transform = _freelook_base_tx
+	else:
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+		_expected_origin = _applied_freelook_tx.origin
+		_expected_back = _applied_freelook_tx.basis.z.normalized()
+
+
 func _visual_camera_tx(camera: Camera3D) -> Transform3D:
 	if _owning_camera:
 		return Transform3D(_cam_tx.basis, camera.global_position)
@@ -753,10 +841,32 @@ func _apply_rolled_box_select(camera: Camera3D, visual_tx: Transform3D, rect: Re
 
 
 func _forward_3d_gui_input(viewport_camera: Camera3D, event: InputEvent) -> int:
-	if not (_owning_camera or _unwinding_roll):
-		return EditorPlugin.AFTER_GUI_INPUT_PASS
 	var vp := EditorInterface.get_editor_viewport_3d(0)
 	if vp == null or viewport_camera != vp.get_camera_3d():
+		return EditorPlugin.AFTER_GUI_INPUT_PASS
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and not mb.alt_pressed and viewport_camera.projection != Camera3D.PROJECTION_ORTHOGONAL and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+			if _read_editor_freelook_zoom_link():
+				var min_s := maxf(viewport_camera.near * 4.0, ZOOM_FREELOOK_MIN)
+				var max_s := minf(viewport_camera.far / 4.0, ZOOM_FREELOOK_MAX)
+				_freelook_speed = clampf(_read_editor_freelook_base_speed() * _view_dist, min_s, max_s)
+		elif (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN) and _is_freelook_active():
+			var zf := 1.0 + (ZOOM_FREELOOK_MULTIPLIER - 1.0) * mb.factor
+			var min_s := maxf(viewport_camera.near * 4.0, ZOOM_FREELOOK_MIN)
+			var max_s := minf(viewport_camera.far / 4.0, ZOOM_FREELOOK_MAX)
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				_freelook_speed = clampf(_freelook_speed * zf, min_s, max_s)
+			else:
+				_freelook_speed = clampf(_freelook_speed / zf, min_s, max_s)
+	elif event is InputEventMagnifyGesture and _is_freelook_active():
+		var mg := event as InputEventMagnifyGesture
+		var min_s := maxf(viewport_camera.near * 4.0, ZOOM_FREELOOK_MIN)
+		var max_s := minf(viewport_camera.far / 4.0, ZOOM_FREELOOK_MAX)
+		_freelook_speed = clampf(_freelook_speed * mg.factor, min_s, max_s)
+
+	if not (_owning_camera or _unwinding_roll):
 		return EditorPlugin.AFTER_GUI_INPUT_PASS
 
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
@@ -843,14 +953,76 @@ func _process(delta: float) -> void:
 	if camera == null:
 		return
 
+	var cur_ed_base := _read_editor_freelook_base_speed()
+	if not is_equal_approx(cur_ed_base, _last_ed_base_speed):
+		_last_ed_base_speed = cur_ed_base
+		_freelook_speed = cur_ed_base
+
+	var mouse_mask := Input.get_mouse_button_mask()
+	var freelook_active := _is_freelook_active()
+	var mmb_held := (mouse_mask & MOUSE_BUTTON_MASK_MIDDLE) != 0
+	var has_selection := not _selected_node3ds().is_empty()
+	var axes_idle := _is_axes_idle()
+
+	if not freelook_active and _has_freelook_base:
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+
 	var cur_prof := _active_profile_name()
 	if cur_prof != _last_active_profile:
 		_last_active_profile = cur_prof
 		_update_horizon_button()
-		if _is_axes_idle() and _profile_lock_horizon(cur_prof) and _owning_camera:
+		if axes_idle and _profile_lock_horizon(cur_prof) and _owning_camera:
 			_start_roll_unwind(camera)
 
-	if (Input.get_mouse_button_mask() & NAV_MOUSE_MASK) != 0 or _release_requested:
+	var use_wasd := (_nav_mode == NavMode.AUTO and (not has_selection or freelook_active))
+	if use_wasd:
+		if _owning_camera:
+			_start_roll_unwind(camera)
+		_auto_pivot_dirty = true
+		_auto_free_space_pivot = false
+		_last_auto_sel_key = 0
+		_last_auto_sel_center = Vector3.INF
+		_was_idle = true
+		_release_requested = false
+		if mmb_held:
+			if _unwinding_roll:
+				_step_roll_unwind(viewport, camera, dt)
+			return
+		var base_tx := camera.global_transform
+		var moved := false
+		if not axes_idle:
+			var move := _compute_wasd_move(base_tx.basis, _axes[0], _axes[1], _axes[2], _axes[3], _axes[4], dt)
+			if not move.is_zero_approx():
+				moved = true
+				if freelook_active:
+					_freelook_offset += move
+				else:
+					base_tx.origin += move
+					camera.global_transform = base_tx
+					_expected_origin = base_tx.origin
+					_expected_back = base_tx.basis.z.normalized()
+		if freelook_active and not _freelook_offset.is_zero_approx():
+			_freelook_base_tx = base_tx
+			_applied_freelook_tx = Transform3D(base_tx.basis, base_tx.origin + _freelook_offset)
+			_has_freelook_base = true
+			camera.global_transform = _applied_freelook_tx
+			_expected_origin = _applied_freelook_tx.origin
+			_expected_back = _applied_freelook_tx.basis.z.normalized()
+		_view_loc = camera.global_position - camera.global_basis.z.normalized() * _view_dist
+		if _unwinding_roll:
+			_step_roll_unwind(viewport, camera, dt)
+		elif moved or _has_freelook_base:
+			_set_render_camera_tx(camera, camera.global_transform)
+			if moved:
+				_request_viewport_redraw(viewport)
+		return
+
+	if _has_freelook_base:
+		_has_freelook_base = false
+		_freelook_offset = Vector3.ZERO
+
+	if (mouse_mask & NAV_MOUSE_MASK) != 0 or _release_requested:
 		if _owning_camera:
 			_start_roll_unwind(camera)
 		_has_view_state = false
@@ -860,7 +1032,7 @@ func _process(delta: float) -> void:
 			_step_roll_unwind(viewport, camera, dt)
 		return
 
-	if _is_axes_idle():
+	if axes_idle:
 		_was_idle = true
 		if _owning_camera and _external_camera_changed(camera):
 			_start_roll_unwind(camera)
@@ -918,6 +1090,7 @@ func _begin_camera_ownership(start_tx: Transform3D) -> void:
 	_was_idle = true
 	_auto_surface_pivot = Vector3.INF
 	_auto_pivot_dirty = true
+	_auto_free_space_pivot = false
 	_last_auto_sel_key = 0
 	_last_auto_sel_center = Vector3.INF
 	_smoothed_auto_dist = 5.0
@@ -1258,6 +1431,7 @@ func _apply_auto(
 	var roots := _selected_node3ds()
 	if roots.is_empty():
 		_auto_pivot_dirty = true
+		_auto_free_space_pivot = false
 		_last_auto_sel_key = 0
 		_last_auto_sel_center = Vector3.INF
 		_apply_fly(tx, ty, tz, rx, ry, rz, dt)
@@ -1290,20 +1464,50 @@ func _apply_auto(
 	var rot_mag := Vector3(rx, ry, rz).length()
 	var snap_dist := false
 
+	var sel_off := _pivot_screen_offset(camera, viewport, eye, sel_center)
+	var sel_behind: bool = sel_off[0]
+	var sel_r: float = sel_off[1]
+	var sel_in_view := (not sel_behind and sel_r <= 0.65)
+	var free_floor := clampf(maxf(absf(eye.y) * 1.5, FREE_SPACE_MIN_DIST), FREE_SPACE_MIN_DIST, MAX_ORBIT_DIST)
+	var front_any := _raycast_front_geometry_dist(eye, forward)
+	var min_free_dist := clampf(front_any, MIN_REF_DIST, free_floor) if is_finite(front_any) else free_floor
+
 	if _was_idle or _auto_pivot_dirty:
 		var hit := _raycast_selected_surface(camera, roots, eye, right, up, forward)
 		if hit.is_finite():
 			_auto_surface_pivot = hit
-		elif not sel_changed and _auto_surface_pivot.is_finite():
+			_auto_free_space_pivot = false
+		elif not sel_changed and _auto_surface_pivot.is_finite() and not _auto_free_space_pivot:
 			var off_info := _pivot_screen_offset(camera, viewport, eye, _auto_surface_pivot)
 			var behind_idle: bool = off_info[0]
 			var r_idle: float = off_info[1]
-			if behind_idle or r_idle > 0.35:
+			if not behind_idle and r_idle <= 0.35:
+				_auto_free_space_pivot = false
+			elif sel_in_view:
 				_auto_surface_pivot = sel_center
-		else:
+				_auto_free_space_pivot = false
+			else:
+				_auto_surface_pivot = eye + forward * maxf(_view_dist, min_free_dist)
+				_auto_free_space_pivot = true
+		elif sel_in_view:
 			_auto_surface_pivot = sel_center
+			_auto_free_space_pivot = false
+		else:
+			_auto_surface_pivot = eye + forward * maxf(_view_dist, min_free_dist)
+			_auto_free_space_pivot = true
 		_auto_pivot_dirty = false
 		snap_dist = true
+	elif _auto_free_space_pivot:
+		var hit := _raycast_selected_surface(camera, roots, eye, right, up, forward)
+		if hit.is_finite():
+			_auto_surface_pivot = hit
+			_auto_free_space_pivot = false
+			snap_dist = true
+		elif sel_in_view:
+			_auto_surface_pivot = _auto_surface_pivot.lerp(sel_center, 1.0 - exp(-10.0 * dt))
+			_auto_free_space_pivot = false
+		else:
+			_auto_surface_pivot = eye + forward * maxf(_view_dist, min_free_dist)
 	else:
 		var behind := true
 		var r_screen := 1.0
@@ -1327,14 +1531,14 @@ func _apply_auto(
 					var rate := 12.0 + 18.0 * off_factor
 					_auto_surface_pivot = _auto_surface_pivot.lerp(hit, 1.0 - exp(-rate * dt))
 			elif _auto_surface_pivot.is_finite() and (behind or r_screen > 0.32):
-				var fallback_target := (
-					sel_center
-					if (sel_center - eye).dot(forward) > 0.05
-					else (eye + forward * clampf(eye.distance_to(_auto_surface_pivot), MIN_REF_DIST, MAX_ORBIT_DIST))
-				)
-				_auto_surface_pivot = (
-					fallback_target if behind else _auto_surface_pivot.lerp(fallback_target, 1.0 - exp(-8.0 * dt))
-				)
+				if sel_in_view:
+					_auto_surface_pivot = (
+						sel_center if behind else _auto_surface_pivot.lerp(sel_center, 1.0 - exp(-8.0 * dt))
+					)
+				else:
+					var d_keep := clampf(maxf(eye.distance_to(_auto_surface_pivot), min_free_dist), min_free_dist, MAX_ORBIT_DIST)
+					_auto_surface_pivot = eye + forward * d_keep
+					_auto_free_space_pivot = true
 
 	var cfg: Dictionary = _mode_cfg["object"]
 	var pan_speed: float = cfg["pan_speed"]
@@ -1349,7 +1553,11 @@ func _apply_auto(
 	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
 
 	var pivot := _auto_surface_pivot if _auto_surface_pivot.is_finite() else sel_center
-	var target_ref := maxf(eye.distance_to(pivot), MIN_REF_DIST)
+	var target_ref := (
+		maxf(maxf(eye.distance_to(pivot), _view_dist), min_free_dist)
+		if _auto_free_space_pivot
+		else maxf(eye.distance_to(pivot), MIN_REF_DIST)
+	)
 	if snap_dist or _was_idle:
 		_smoothed_auto_dist = target_ref
 	else:
@@ -1369,8 +1577,17 @@ func _apply_auto(
 	var dolly_delta := ref_dist * (zoom_scale - 1.0)
 	eye += new_back * dolly_delta
 
-	_view_dist = clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
-	_view_loc = eye - new_back * _view_dist
+	if _auto_free_space_pivot:
+		var base_d := maxf(_view_dist, min_free_dist)
+		var next_d := base_d + dolly_delta
+		if next_d < min_free_dist:
+			next_d = min_free_dist
+		_view_dist = clampf(next_d, min_free_dist, MAX_ORBIT_DIST)
+		_auto_surface_pivot = eye - new_back * _view_dist
+		_view_loc = _auto_surface_pivot
+	else:
+		_view_dist = clampf(eye.distance_to(pivot), MIN_REF_DIST, MAX_ORBIT_DIST)
+		_view_loc = eye - new_back * _view_dist
 	_cam_tx.basis = new_basis
 	_cam_tx.origin = eye
 
@@ -1446,6 +1663,61 @@ func _apply_object(tx: float, ty: float, tz: float, rx: float, ry: float, rz: fl
 	_view_loc = eye - new_back * _view_dist
 	_cam_tx.basis = new_basis
 	_cam_tx.origin = eye
+
+
+func _compute_wasd_move(
+	b: Basis,
+	tx: float,
+	ty: float,
+	tz: float,
+	rx: float,
+	ry: float,
+	dt: float
+) -> Vector3:
+	var cfg: Dictionary = _mode_cfg["fly"]
+	var pan_speed: float = cfg["pan_speed"]
+	var pan_accel: float = cfg["pan_accel"]
+	var fwd_speed: float = cfg["zoom_speed"]
+	var sx_t := -1.0 if bool(cfg["inv_pan_x"]) else 1.0
+	var sy_t := -1.0 if bool(cfg["inv_pan_y"]) else 1.0
+	var sz_t := -1.0 if bool(cfg["inv_pan_z"]) else 1.0
+	var sx_r := -1.0 if bool(cfg["inv_rot_x"]) else 1.0
+	var sz_r := -1.0 if bool(cfg["inv_rot_z"]) else 1.0
+
+	var raw_stick := Vector2(
+		tx * sx_t + (-ry) * sz_r,
+		(-ty) * sy_t + (-rx) * sx_r
+	)
+	var stick := raw_stick.limit_length(1.0)
+	var horiz_mag := stick.length()
+
+	var raw_up := (-tz) * sz_t
+	var dz_up := 0.05 + 0.18 * horiz_mag
+	var up_val := 0.0
+	if absf(raw_up) > dz_up:
+		up_val = signf(raw_up) * clampf((absf(raw_up) - dz_up) / (1.0 - dz_up), 0.0, 1.0)
+
+	var move_mag := Vector3(stick.x, up_val, stick.y).limit_length(1.0).length()
+	if move_mag < 1e-5:
+		return Vector3.ZERO
+
+	var scheme := _read_editor_freelook_scheme()
+	var forward_dir := -b.z.normalized()
+	if scheme == 2:
+		var flat_fwd := Vector3(forward_dir.x, 0.0, forward_dir.z)
+		if flat_fwd.length_squared() > 1e-6:
+			forward_dir = flat_fwd.normalized()
+	var right_dir := b.x.normalized()
+	var up_dir := Vector3.UP if (scheme == 1 or scheme == 2) else b.y.normalized()
+
+	var move_boost := 1.0 + pan_accel * move_mag * move_mag
+	var speed := _freelook_speed * WASD_SPEED_MULT * move_boost
+	var dir := (
+		right_dir * (stick.x * pan_speed)
+		+ up_dir * (up_val * pan_speed)
+		+ forward_dir * (stick.y * fwd_speed)
+	)
+	return dir * (speed * dt)
 
 
 func _apply_fly(tx: float, ty: float, tz: float, rx: float, ry: float, rz: float, dt: float) -> void:

@@ -15,7 +15,7 @@ from mathutils import Quaternion, Vector
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 7),
+    "version": (0, 3, 8),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar (N) > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
@@ -29,6 +29,11 @@ MIN_REF_DIST = 0.5
 MAX_ORBIT_DIST = 1_000_000.0
 PIVOT_HOLD_SECS = 0.35
 PIVOT_FADE_SECS = 0.25
+ACTIVE_TIMER_INTERVAL = 0.001
+IDLE_TIMER_INTERVAL = 0.015
+INPUT_SMOOTH_TAU = 0.005
+STOP_SMOOTH_TAU = 0.0025
+RAYCAST_INTERVAL_SECS = 0.025
 _UNIT_CIRCLE: tuple[tuple[float, float], ...] = tuple(
     (math.cos(i * math.tau / 16), math.sin(i * math.tau / 16)) for i in range(16)
 )
@@ -57,6 +62,9 @@ _draw_handler: object | None = None
 _active_pivot: Vector | None = None
 _last_active_nav_time: float = 0.0
 _smoothed_ref_dist: float = 5.0
+_smoothed_axes: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_cached_ray_hit: Vector | None = None
+_last_raycast_time: float = 0.0
 
 
 def _get_prefs() -> WturValPreferences | None:
@@ -252,8 +260,9 @@ def _resolve_pivot(
     rot_mag: float,
     trans_mag: float,
     dt: float,
+    now: float,
 ) -> tuple[Vector, bool, bool]:
-    global _surface_pivot, _surface_pivot_dirty, _last_sel_signature
+    global _surface_pivot, _surface_pivot_dirty, _last_sel_signature, _cached_ray_hit, _last_raycast_time
 
     if prefs.pivot_mode == "VIEW":
         return rv3d.view_location.copy(), False, False
@@ -274,6 +283,8 @@ def _resolve_pivot(
     forward = -back.normalized()
     if _was_idle or _surface_pivot_dirty:
         hit = _raycast_viewport_center(eye, right, up, back, rv3d)
+        _cached_ray_hit = hit
+        _last_raycast_time = now
         if hit is not None:
             _surface_pivot = hit
         elif not sel_changed and _surface_pivot is not None:
@@ -302,7 +313,10 @@ def _resolve_pivot(
         or (trans_mag >= 0.035 and trans_mag >= rot_mag * 0.85)
     )
     if need_reacquire:
-        hit = _raycast_viewport_center(eye, right, up, back, rv3d)
+        if _surface_pivot is None or behind or (now - _last_raycast_time >= RAYCAST_INTERVAL_SECS):
+            _cached_ray_hit = _raycast_viewport_center(eye, right, up, back, rv3d)
+            _last_raycast_time = now
+        hit = _cached_ray_hit
         if hit is not None:
             if _surface_pivot is None or behind:
                 _surface_pivot = hit
@@ -377,7 +391,7 @@ def _draw_pivot_overlay() -> None:
     if prefs is None or not prefs.show_pivot or _active_pivot is None:
         return
 
-    elapsed = time.monotonic() - _last_active_nav_time
+    elapsed = time.perf_counter() - _last_active_nav_time
     if elapsed < 0.0 or elapsed > PIVOT_HOLD_SECS + PIVOT_FADE_SECS:
         return
 
@@ -408,20 +422,38 @@ def _draw_pivot_overlay() -> None:
         gpu.state.blend_set("NONE")
 
 
-def _apply_to_viewports(dt: float) -> None:
-    global _was_idle, _active_pivot, _last_active_nav_time, _smoothed_ref_dist
+def _apply_to_viewports(dt: float, now: float) -> bool:
+    global _was_idle, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _smoothed_axes, _cached_ray_hit
     prefs = _get_prefs()
     if prefs is None:
-        return
+        return False
 
     wm = getattr(bpy.context, "window_manager", None)
-    tx, ty, tz, rx, ry, rz = _axes
+    raw_idle = all(abs(v) < 1e-5 for v in _axes)
+    tau = STOP_SMOOTH_TAU if raw_idle else INPUT_SMOOTH_TAU
+    alpha = 1.0 - math.exp(-dt / tau)
+    next_axes: list[float] = []
+    for s_val, r_val in zip(_smoothed_axes, _axes):
+        v = s_val + (r_val - s_val) * alpha
+        if raw_idle and abs(v) < 1e-4:
+            v = 0.0
+        next_axes.append(v)
+    _smoothed_axes = (
+        next_axes[0],
+        next_axes[1],
+        next_axes[2],
+        next_axes[3],
+        next_axes[4],
+        next_axes[5],
+    )
+    tx, ty, tz, rx, ry, rz = _smoothed_axes
     trans_mag = math.sqrt(tx * tx + ty * ty + tz * tz)
     rot_mag = math.sqrt(rx * rx + ry * ry + rz * rz)
     if trans_mag < 1e-5 and rot_mag < 1e-5:
         _was_idle = True
+        _cached_ray_hit = None
         if wm is not None and prefs.show_pivot and _active_pivot is not None:
-            elapsed = time.monotonic() - _last_active_nav_time
+            elapsed = now - _last_active_nav_time
             if 0.0 <= elapsed <= PIVOT_HOLD_SECS + PIVOT_FADE_SECS + 0.05:
                 for window in wm.windows:
                     screen = window.screen
@@ -430,15 +462,17 @@ def _apply_to_viewports(dt: float) -> None:
                     for area in screen.areas:
                         if area.type == "VIEW_3D":
                             area.tag_redraw()
-        return
+                return True
+        return False
 
     if wm is None:
-        return
+        return False
 
     move_scale = prefs.move_speed * dt
-    pan_mag = math.hypot(tx, tz)
+    pan_mag = min(math.hypot(tx, tz), 1.0)
+    fly_mag = min(trans_mag, 1.0)
     pan_boost = 1.0 + prefs.pan_accel * pan_mag * pan_mag
-    fly_boost = 1.0 + prefs.pan_accel * trans_mag * trans_mag
+    fly_boost = 1.0 + prefs.pan_accel * fly_mag * fly_mag
     rot_scale = prefs.rotate_speed * 5.0 * dt
     pan_sx = -1.0 if prefs.invert_pan_x else 1.0
     pan_sy = -1.0 if prefs.invert_pan_y else 1.0
@@ -499,10 +533,10 @@ def _apply_to_viewports(dt: float) -> None:
             else:
                 # OBJECT mode (matches 3DxWare / Plasticity: puck holds the model; Auto Surface orbits geometry).
                 pivot, has_obj_pivot, snap_dist = _resolve_pivot(
-                    window_region, rv3d, prefs, eye, right, up, back, rot_mag, trans_mag, dt
+                    window_region, rv3d, prefs, eye, right, up, back, rot_mag, trans_mag, dt, now
                 )
                 _active_pivot = pivot.copy()
-                _last_active_nav_time = time.monotonic()
+                _last_active_nav_time = now
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
                 new_rot = (q_delta @ rot).normalized()
                 new_back = new_rot @ Vector((0.0, 0.0, 1.0))
@@ -540,17 +574,23 @@ def _apply_to_viewports(dt: float) -> None:
             area.tag_redraw()
 
     _was_idle = False
+    return True
 
 
 def _timer_tick() -> float:
     global _last_tick_time
-    now = time.monotonic()
-    dt = min(max(now - _last_tick_time, 0.001), 0.05) if _last_tick_time > 0.0 else 0.008
+    now = time.perf_counter()
+    if _last_tick_time > 0.0:
+        raw_dt = now - _last_tick_time
+        max_dt = 0.008 if _was_idle else 0.05
+        dt = min(max(raw_dt, 0.0005), max_dt)
+    else:
+        dt = 0.008
     _last_tick_time = now
 
     _poll_udp(now)
-    _apply_to_viewports(dt)
-    return 0.008
+    active = _apply_to_viewports(dt, now)
+    return ACTIVE_TIMER_INTERVAL if active else IDLE_TIMER_INTERVAL
 
 
 def _on_disable_native_update(self: WturValPreferences, _context: object) -> None:
@@ -710,7 +750,7 @@ def register() -> None:
 
 
 def unregister() -> None:
-    global _draw_handler, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature
+    global _draw_handler, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature, _smoothed_axes, _cached_ray_hit, _last_raycast_time
     if bpy.app.timers.is_registered(_timer_tick):
         bpy.app.timers.unregister(_timer_tick)
 
@@ -727,6 +767,9 @@ def unregister() -> None:
     _surface_pivot_dirty = True
     _was_idle = True
     _last_sel_signature = ()
+    _smoothed_axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    _cached_ray_hit = None
+    _last_raycast_time = 0.0
 
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
