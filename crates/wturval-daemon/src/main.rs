@@ -292,6 +292,44 @@ fn handle_action(
     }
 }
 
+/// Drains queued HID reports after a blocking read, preserving every non-motion event
+/// (buttons) in order and keeping only the latest 6DoF motion sample so the 64-report
+/// Windows HID FIFO never builds up motion lag.
+fn drain_hid_burst<F>(
+    first: HidEvent,
+    max_extra: usize,
+    mut read_nonblocking: F,
+) -> (Vec<HidEvent>, Option<anyhow::Error>)
+where
+    F: FnMut() -> Result<Option<HidEvent>>,
+{
+    let mut out = Vec::new();
+    let mut latest_motion: Option<HidEvent> = None;
+    let mut push = |ev: HidEvent| {
+        if matches!(ev, HidEvent::Motion { .. }) {
+            latest_motion = Some(ev);
+        } else {
+            out.push(ev);
+        }
+    };
+    push(first);
+    let mut disconnect_err = None;
+    for _ in 0..max_extra {
+        match read_nonblocking() {
+            Ok(Some(ev)) => push(ev),
+            Ok(None) => break,
+            Err(e) => {
+                disconnect_err = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(motion) = latest_motion {
+        out.push(motion);
+    }
+    (out, disconnect_err)
+}
+
 fn run_daemon_loop(
     config_path: PathBuf,
     cfg: AppConfig,
@@ -392,76 +430,89 @@ fn run_daemon_loop(
         // 4. Read HID events
         if let Some(ref h) = hid {
             match h.read_event_timeout(15) {
-                Ok(Some(ev)) => {
-                    let mut user_active = false;
-                    match &ev {
-                        HidEvent::Motion {
-                            tx,
-                            ty,
-                            tz,
-                            rx,
-                            ry,
-                            rz,
-                        } => {
-                            let eff = state.effective_axis_cfg();
-                            let axes = pipeline.process(
-                                [*tx, *ty, *tz, *rx, *ry, *rz],
-                                &eff,
-                                SPACEMOUSE_ENTERPRISE.axis_range,
-                            );
-                            state.last_axes = axes.as_array();
-                            if !axes.is_zero() {
+                Ok(Some(first_ev)) => {
+                    let (events, disconnect_err) =
+                        drain_hid_burst(first_ev, 128, || h.read_event_timeout(0));
+                    for ev in events {
+                        let mut user_active = false;
+                        match &ev {
+                            HidEvent::Motion {
+                                tx,
+                                ty,
+                                tz,
+                                rx,
+                                ry,
+                                rz,
+                            } => {
+                                let eff = state.effective_axis_cfg();
+                                let axes = pipeline.process(
+                                    [*tx, *ty, *tz, *rx, *ry, *rz],
+                                    &eff,
+                                    SPACEMOUSE_ENTERPRISE.axis_range,
+                                );
+                                state.last_axes = axes.as_array();
+                                if !axes.is_zero() {
+                                    user_active = true;
+                                }
+                                let dt = last_motion_step.elapsed().as_secs_f32();
+                                last_motion_step = Instant::now();
+                                let profile = state.profile_mut_and_layer().0;
+                                match profile.output_mode {
+                                    OutputMode::Native3d => {
+                                        let port = profile.effective_udp_port(state.cfg.udp_port);
+                                        send_udp_6dof(&udp, port, axes);
+                                    }
+                                    OutputMode::Emulate2d => input.emit_2d_motion(axes, dt),
+                                    OutputMode::Disabled => {}
+                                }
+                            }
+                            HidEvent::ButtonShort { .. } | HidEvent::ButtonLong { .. } => {
                                 user_active = true;
                             }
-                            let dt = last_motion_step.elapsed().as_secs_f32();
-                            last_motion_step = Instant::now();
-                            let profile = state.profile_mut_and_layer().0;
-                            match profile.output_mode {
-                                OutputMode::Native3d => {
-                                    let port = profile.effective_udp_port(state.cfg.udp_port);
-                                    send_udp_6dof(&udp, port, axes);
-                                }
-                                OutputMode::Emulate2d => input.emit_2d_motion(axes, dt),
-                                OutputMode::Disabled => {}
+                            _ => {}
+                        }
+
+                        if user_active
+                            && matches!(idle_mgr.on_activity(Instant::now()), IdleTransition::WakeUp)
+                        {
+                            if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
+                                state.display_override = DisplayOverride::None;
                             }
+                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
                         }
-                        HidEvent::ButtonShort { .. } | HidEvent::ButtonLong { .. } => {
-                            user_active = true;
-                        }
-                        _ => {}
-                    }
 
-                    if user_active
-                        && matches!(idle_mgr.on_activity(Instant::now()), IdleTransition::WakeUp)
-                    {
-                        if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
-                            state.display_override = DisplayOverride::None;
-                        }
-                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
-                    }
-
-                    let actions = {
-                        let (_, layer) = state.profile_mut_and_layer();
-                        tracker.handle_hid_event(&ev, Instant::now(), |b: Button| {
-                            layer.bindings.get(&b).and_then(|bind| bind.long.as_ref()).is_some()
-                        })
-                    };
-                    for act_ev in actions {
-                        let bound = {
+                        let actions = {
                             let (_, layer) = state.profile_mut_and_layer();
-                            match act_ev {
-                                ButtonActionEvent::ShortPress(b) => {
-                                    layer.bindings.get(&b).and_then(|bind| bind.short.clone())
-                                }
-                                ButtonActionEvent::LongPress(b) => {
-                                    layer.bindings.get(&b).and_then(|bind| bind.long.clone())
-                                }
-                                _ => None,
-                            }
+                            tracker.handle_hid_event(&ev, Instant::now(), |b: Button| {
+                                layer
+                                    .bindings
+                                    .get(&b)
+                                    .and_then(|bind| bind.long.as_ref())
+                                    .is_some()
+                            })
                         };
-                        if let Some(a) = bound {
-                            handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                        for act_ev in actions {
+                            let bound = {
+                                let (_, layer) = state.profile_mut_and_layer();
+                                match act_ev {
+                                    ButtonActionEvent::ShortPress(b) => {
+                                        layer.bindings.get(&b).and_then(|bind| bind.short.clone())
+                                    }
+                                    ButtonActionEvent::LongPress(b) => {
+                                        layer.bindings.get(&b).and_then(|bind| bind.long.clone())
+                                    }
+                                    _ => None,
+                                }
+                            };
+                            if let Some(a) = bound {
+                                handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                            }
                         }
+                    }
+                    if let Some(e) = disconnect_err {
+                        eprintln!("[HID] Disconnected ({e}).");
+                        hid = None;
+                        lcd = None;
                     }
                 }
                 Ok(None) => {}
@@ -595,12 +646,76 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use super::SingleInstanceGuard;
+    use super::drain_hid_burst;
+    use wturval_core::hid::HidEvent;
+
+    fn motion(tx: i16) -> HidEvent {
+        HidEvent::Motion {
+            tx,
+            ty: 0,
+            tz: 0,
+            rx: 0,
+            ry: 0,
+            rz: 0,
+        }
+    }
+
+    fn btn_short(codes: Vec<u8>) -> HidEvent {
+        HidEvent::ButtonShort {
+            codes,
+            raw: Vec::new(),
+        }
+    }
 
     #[test]
+    fn test_drain_hid_burst_coalesces_motion_and_preserves_buttons() {
+        let mut queue = std::collections::VecDeque::from([
+            btn_short(vec![0x0D]),
+            motion(20),
+            btn_short(vec![]),
+            motion(0),
+        ]);
+        let (events, err) = drain_hid_burst(motion(10), 128, || Ok(queue.pop_front()));
+        assert!(err.is_none());
+        assert_eq!(
+            events,
+            vec![btn_short(vec![0x0D]), btn_short(vec![]), motion(0)]
+        );
+    }
+
+    #[test]
+    fn test_drain_hid_burst_caps_and_surfaces_disconnect() {
+        let mut calls = 0usize;
+        let (events, err) = drain_hid_burst(motion(1), 2, || {
+            calls += 1;
+            Ok(Some(btn_short(vec![calls as u8])))
+        });
+        assert!(err.is_none());
+        assert_eq!(calls, 2);
+        assert_eq!(
+            events,
+            vec![btn_short(vec![1]), btn_short(vec![2]), motion(1)]
+        );
+
+        let mut step = 0usize;
+        let (events, err) = drain_hid_burst(motion(5), 10, || {
+            step += 1;
+            match step {
+                1 => Ok(Some(btn_short(vec![0x1B]))),
+                2 => Err(anyhow::anyhow!("device unplugged")),
+                _ => Ok(None),
+            }
+        });
+        assert!(err.is_some());
+        assert_eq!(events, vec![btn_short(vec![0x1B]), motion(5)]);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn test_single_instance_mutex_blocks_duplicate() {
+        use super::SingleInstanceGuard;
         let name = format!("Local\\WturValTestMutex_{}", std::process::id());
         let guard1 = SingleInstanceGuard::acquire(&name)
             .expect("first acquire should not error")
