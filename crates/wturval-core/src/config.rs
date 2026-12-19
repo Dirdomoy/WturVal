@@ -17,6 +17,15 @@ pub enum OutputMode {
     Disabled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LcdStatusPosition {
+    #[default]
+    BottomLeft,
+    BottomCenter,
+    Top,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LcdConfig {
@@ -30,6 +39,12 @@ pub struct LcdConfig {
     pub idle_sleep_secs: u64,
     /// Also turn off the blue puck LED ring when entering idle sleep.
     pub idle_turn_off_led: bool,
+    /// Position of the profile/layer/status strip relative to the 2x6 key grid.
+    pub status_position: LcdStatusPosition,
+    /// Base font size (px) for key labels on the 640x150 LCD.
+    pub cell_label_px: f32,
+    /// Font size (px) for key numbers 1..12 on the 640x150 LCD.
+    pub cell_num_px: f32,
 }
 
 impl Default for LcdConfig {
@@ -40,6 +55,9 @@ impl Default for LcdConfig {
             hw_brightness: 100,
             idle_sleep_secs: 600,
             idle_turn_off_led: true,
+            status_position: LcdStatusPosition::BottomLeft,
+            cell_label_px: 18.0,
+            cell_num_px: 13.0,
         }
     }
 }

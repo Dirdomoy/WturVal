@@ -20,7 +20,8 @@ use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
 use wturval_core::hid::{HidController, HidEvent};
 use wturval_core::lcd::{image_to_bgr565_stretched, LcdDevice};
 use wturval_core::lcd_render::{
-    cells_from_layer, hud_status_from_profile, render_grid, render_text_widget, WidgetLine,
+    cells_from_layer, hud_status_from_profile, render_grid_with_cfg, render_text_widget,
+    WidgetLine,
 };
 use wturval_core::pipeline::{AxisPipeline, AxisValues};
 
@@ -79,6 +80,7 @@ struct DaemonState {
     soft_brightness: f32,
     display_override: DisplayOverride,
     last_axes: [f32; 6],
+    pressed_buttons: Vec<String>,
 }
 
 impl DaemonState {
@@ -98,6 +100,7 @@ impl DaemonState {
             soft_brightness: soft,
             display_override: DisplayOverride::None,
             last_axes: [0.0; 6],
+            pressed_buttons: Vec::new(),
         }
     }
 
@@ -165,7 +168,7 @@ impl DaemonState {
                 status.dominant_axis = eff.dominant_axis;
                 status.speed_label = format!("{:.1}x", eff.global_speed);
                 let cells = cells_from_layer(layer);
-                render_grid(&status, &cells, self.soft_brightness)
+                render_grid_with_cfg(&status, &cells, &self.cfg.lcd, self.soft_brightness)
             }
         }
     }
@@ -194,6 +197,7 @@ fn sync_snapshot(
         g.soft_brightness = state.soft_brightness;
         g.idle_phase = format!("{idle_phase:?}");
         g.last_axes = state.last_axes;
+        g.pressed_buttons = state.pressed_buttons.clone();
     }
 }
 
@@ -281,12 +285,7 @@ fn handle_action(
             apply_lcd_frame(state, hid, lcd, false);
         }
         Action::OpenConfig => {
-            #[cfg(windows)]
-            {
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", "", &state.config_path.to_string_lossy()])
-                    .spawn();
-            }
+            tray::launch_configurator_or_config(&state.config_path);
         }
         other => input.execute_action(other),
     }
@@ -466,7 +465,19 @@ fn run_daemon_loop(
                                     OutputMode::Disabled => {}
                                 }
                             }
-                            HidEvent::ButtonShort { .. } | HidEvent::ButtonLong { .. } => {
+                            HidEvent::ButtonShort { codes, .. } => {
+                                state.pressed_buttons = codes
+                                    .iter()
+                                    .filter_map(|&c| Button::from_enterprise_code(c))
+                                    .filter_map(|b| {
+                                        serde_json::to_value(b)
+                                            .ok()
+                                            .and_then(|v| v.as_str().map(str::to_string))
+                                    })
+                                    .collect();
+                                user_active = true;
+                            }
+                            HidEvent::ButtonLong { .. } => {
                                 user_active = true;
                             }
                             _ => {}

@@ -24,6 +24,7 @@ pub struct DaemonStatusSnapshot {
     pub soft_brightness: f32,
     pub idle_phase: String,
     pub last_axes: [f32; 6],
+    pub pressed_buttons: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

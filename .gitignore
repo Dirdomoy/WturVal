@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 **/*.rs.bk
 .DS_Store
+node_modules/
+crates/wturval-gui/dist/
+crates/wturval-gui/src-tauri/target/
+crates/wturval-gui/src-tauri/gen/

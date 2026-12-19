@@ -1,0 +1,262 @@
+import {
+  daemonControl,
+  getDaemonStatus,
+  inspectIntegrations,
+  listButtonCatalog,
+  loadConfig,
+  renderLcdPreview,
+  saveConfig,
+} from './api';
+import type {
+  AppConfig,
+  ButtonMeta,
+  DaemonStatus,
+  IntegrationStatus,
+  LayerConfig,
+  LcdCellConfig,
+  NavTab,
+  ProfileConfig,
+} from './types';
+
+function emptyCells(): LcdCellConfig[] {
+  return Array.from({ length: 12 }, () => ({ label: '', accent: '#3B82F6' }));
+}
+
+export function normalizeLayerCells(layer: LayerConfig): void {
+  while (layer.lcd_cells.length < 12) {
+    layer.lcd_cells.push({ label: '', accent: '#3B82F6' });
+  }
+  if (layer.lcd_cells.length > 12) {
+    layer.lcd_cells.length = 12;
+  }
+}
+
+export class AppStore {
+  config = $state<AppConfig | null>(null);
+  snapshot = $state<string>('');
+  configPath = $state<string>('');
+  buttons = $state<ButtonMeta[]>([]);
+  integrations = $state<IntegrationStatus[]>([]);
+  daemon = $state<DaemonStatus | null>(null);
+
+  activeTab = $state<NavTab>('buttons');
+  profileIdx = $state<number>(0);
+  layerIdx = $state<number>(0);
+  selectedButtonId = $state<string>('key1');
+
+  lcdPreviewUrl = $state<string | null>(null);
+  loading = $state<boolean>(true);
+  saving = $state<boolean>(false);
+  toast = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
+  loadError = $state<string | null>(null);
+
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
+
+  dirty = $derived.by(() => {
+    if (!this.config) return false;
+    return JSON.stringify(this.config) !== this.snapshot;
+  });
+
+  activeProfile = $derived.by<ProfileConfig | null>(() => {
+    if (!this.config || this.config.profiles.length === 0) return null;
+    const idx = Math.min(this.profileIdx, this.config.profiles.length - 1);
+    return this.config.profiles[idx] ?? null;
+  });
+
+  activeLayer = $derived.by<LayerConfig | null>(() => {
+    const p = this.activeProfile;
+    if (!p || p.layers.length === 0) return null;
+    const idx = Math.min(this.layerIdx, p.layers.length - 1);
+    return p.layers[idx] ?? null;
+  });
+
+  selectedButton = $derived.by<ButtonMeta | null>(() => {
+    return this.buttons.find((b) => b.id === this.selectedButtonId) ?? this.buttons[0] ?? null;
+  });
+
+  async init(): Promise<void> {
+    this.loading = true;
+    this.loadError = null;
+    try {
+      const [payload, catalog, ints] = await Promise.all([
+        loadConfig(),
+        listButtonCatalog(),
+        inspectIntegrations(),
+      ]);
+      for (const p of payload.config.profiles) {
+        for (const l of p.layers) {
+          normalizeLayerCells(l);
+        }
+      }
+      this.config = payload.config;
+      this.configPath = payload.path;
+      this.snapshot = JSON.stringify(payload.config);
+      this.buttons = catalog;
+      this.integrations = ints;
+      if (catalog.length > 0 && !catalog.some((b) => b.id === this.selectedButtonId)) {
+        this.selectedButtonId = catalog[0].id;
+      }
+      this.schedulePreview(0);
+      this.startPolling();
+    } catch (e) {
+      this.loadError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  destroy(): void {
+    this.stopped = true;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    if (this.previewTimer) clearTimeout(this.previewTimer);
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+  }
+
+  notify(kind: 'ok' | 'warn' | 'error', text: string): void {
+    this.toast = { kind, text };
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      this.toast = null;
+    }, 3600);
+  }
+
+  private startPolling(): void {
+    const tick = async () => {
+      if (this.stopped) return;
+      this.daemon = await getDaemonStatus();
+      const fast = this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes';
+      this.pollTimer = setTimeout(tick, fast ? 120 : 800);
+    };
+    void tick();
+  }
+
+  schedulePreview(delayMs = 120): void {
+    if (this.previewTimer) clearTimeout(this.previewTimer);
+    this.previewTimer = setTimeout(async () => {
+      if (!this.config) return;
+      try {
+        const plain = $state.snapshot(this.config) as AppConfig;
+        const url = await renderLcdPreview(this.profileIdx, this.layerIdx, plain);
+        if (url) this.lcdPreviewUrl = url;
+      } catch {
+        // Keep last valid preview if transient error occurs
+      }
+    }, delayMs);
+  }
+
+  async save(): Promise<void> {
+    if (!this.config || this.saving) return;
+    this.saving = true;
+    try {
+      const plain = $state.snapshot(this.config) as AppConfig;
+      const res = await saveConfig(plain);
+      this.snapshot = JSON.stringify(plain);
+      if (res.daemon_reloaded) {
+        this.notify('ok', 'Сохранено и применено в демоне');
+      } else {
+        this.notify('warn', 'Сохранено в config.toml (демон сейчас не запущен)');
+      }
+    } catch (e) {
+      this.notify('error', `Ошибка сохранения: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  revert(): void {
+    if (!this.snapshot) return;
+    this.config = JSON.parse(this.snapshot) as AppConfig;
+    this.profileIdx = Math.min(this.profileIdx, Math.max(0, this.config.profiles.length - 1));
+    this.layerIdx = 0;
+    this.schedulePreview(0);
+    this.notify('warn', 'Несохранённые изменения сброшены');
+  }
+
+  async refreshIntegrations(): Promise<void> {
+    this.integrations = await inspectIntegrations();
+  }
+
+  async sendControl(action: string, value?: number): Promise<void> {
+    const ok = await daemonControl(action, value);
+    if (!ok) {
+      this.notify('warn', 'Демон не отвечает на 127.0.0.1:38413');
+    }
+  }
+
+  selectProfile(idx: number): void {
+    this.profileIdx = idx;
+    this.layerIdx = 0;
+    this.schedulePreview(0);
+  }
+
+  selectLayer(idx: number): void {
+    this.layerIdx = idx;
+    this.schedulePreview(0);
+  }
+
+  addProfile(name: string): void {
+    if (!this.config) return;
+    const clean = name.trim();
+    if (!clean) return;
+    const newProfile: ProfileConfig = {
+      name: clean,
+      process_names: [],
+      output_mode: 'emulate2d',
+      udp_port: null,
+      axis: {
+        deadzone: 0.04,
+        curve: { type: 'exponential', power: 1.5 },
+        sensitivity: [1, 1, 1, 1, 1, 1],
+        invert: [false, false, false, false, false, false],
+        global_speed: 1.0,
+        dominant_axis: false,
+        lock_rotation: false,
+        lock_translation: false,
+      },
+      layers: [
+        {
+          name: 'Основной',
+          lcd_cells: emptyCells(),
+          bindings: {},
+        },
+      ],
+    };
+    this.config.profiles.push(newProfile);
+    this.profileIdx = this.config.profiles.length - 1;
+    this.layerIdx = 0;
+    this.schedulePreview(0);
+  }
+
+  deleteActiveProfile(): void {
+    if (!this.config || this.config.profiles.length <= 1) return;
+    this.config.profiles.splice(this.profileIdx, 1);
+    this.profileIdx = Math.max(0, this.profileIdx - 1);
+    this.layerIdx = 0;
+    this.schedulePreview(0);
+  }
+
+  addLayer(name?: string): void {
+    const p = this.activeProfile;
+    if (!p) return;
+    p.layers.push({
+      name: name?.trim() || `Слой ${p.layers.length + 1}`,
+      lcd_cells: emptyCells(),
+      bindings: {},
+    });
+    this.layerIdx = p.layers.length - 1;
+    this.schedulePreview(0);
+  }
+
+  deleteActiveLayer(): void {
+    const p = this.activeProfile;
+    if (!p || p.layers.length <= 1) return;
+    p.layers.splice(this.layerIdx, 1);
+    this.layerIdx = Math.max(0, this.layerIdx - 1);
+    this.schedulePreview(0);
+  }
+}
+
+export const store = new AppStore();

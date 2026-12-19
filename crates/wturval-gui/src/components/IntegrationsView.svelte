@@ -1,0 +1,111 @@
+<script lang="ts">
+  import { installIntegration } from '../lib/api';
+  import { store } from '../lib/store.svelte';
+
+  let busyId = $state<string | null>(null);
+  let selectedGodotProject = $state<string>('');
+  let lastResult = $state<Record<string, { ok: boolean; text: string }>>({});
+
+  $effect(() => {
+    const godot = store.integrations.find((i) => i.id === 'godot');
+    if (godot && godot.projects.length > 0 && !selectedGodotProject) {
+      selectedGodotProject = godot.projects[0];
+    }
+  });
+
+  async function install(id: string, targetPath?: string): Promise<void> {
+    busyId = id;
+    try {
+      const msg = await installIntegration(id, targetPath);
+      lastResult[id] = { ok: true, text: msg };
+      store.notify('ok', msg);
+      await store.refreshIntegrations();
+    } catch (e) {
+      const err = e instanceof Error ? e.message : String(e);
+      lastResult[id] = { ok: false, text: err };
+      store.notify('error', err);
+    } finally {
+      busyId = null;
+    }
+  }
+</script>
+
+<div class="space-y-4 overflow-y-auto h-full pr-1">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-[18px] font-semibold">Интеграции с 3D-приложениями</h2>
+      <p class="text-[12.5px] text-[var(--text-secondary)]">
+        Установка локальных мостов без фонового 3DxWare — трафик идёт только по 127.0.0.1
+      </p>
+    </div>
+    <button type="button" class="btn-secondary" onclick={() => store.refreshIntegrations()}>
+      Пересканировать
+    </button>
+  </div>
+
+  <div class="space-y-3">
+    {#each store.integrations as item}
+      <section class="panel p-4 space-y-2.5">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="space-y-1 min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h3 class="text-[15px] font-semibold">{item.name}</h3>
+              {#if item.installed}
+                <span class="badge badge-ok">Установлено</span>
+              {:else if item.detected}
+                <span class="badge badge-warn">Не установлено</span>
+              {:else}
+                <span class="badge badge-muted">Не найдено</span>
+              {/if}
+              {#if !item.artifact_ready}
+                <span class="badge badge-danger">Нет артефакта сборки</span>
+              {/if}
+            </div>
+            <p class="text-[12px] text-[var(--text-secondary)]">{item.details}</p>
+            {#if item.target_path && item.id !== 'godot'}
+              <p class="text-[11px] font-[var(--font-mono)] text-[var(--text-muted)] truncate">
+                {item.target_path}
+              </p>
+            {/if}
+          </div>
+
+          <button
+            type="button"
+            class={item.installed ? 'btn-secondary' : 'btn-primary'}
+            disabled={busyId === item.id || !item.artifact_ready || (item.id === 'godot' ? !selectedGodotProject : !item.detected)}
+            onclick={() => install(item.id, item.id === 'godot' ? selectedGodotProject : item.target_path ?? undefined)}
+          >
+            {#if busyId === item.id}
+              Установка...
+            {:else if item.installed}
+              Обновить
+            {:else}
+              Установить
+            {/if}
+          </button>
+        </div>
+
+        {#if item.id === 'godot' && item.projects.length > 0}
+          <div>
+            <label class="field-label" for="godot-proj">Проект Godot (из projects.cfg)</label>
+            <select id="godot-proj" class="field" bind:value={selectedGodotProject}>
+              {#each item.projects as proj}
+                <option value={proj}>{proj}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+
+        {#if lastResult[item.id]}
+          <p
+            class="text-[12px] px-2.5 py-1.5 rounded-[var(--radius-sm)]"
+            style:background={lastResult[item.id].ok ? 'var(--ok-soft)' : 'var(--danger-soft)'}
+            style:color={lastResult[item.id].ok ? '#86efac' : '#fca5a5'}
+          >
+            {lastResult[item.id].text}
+          </p>
+        {/if}
+      </section>
+    {/each}
+  </div>
+</div>

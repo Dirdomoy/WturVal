@@ -6,7 +6,7 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
-use crate::config::{LayerConfig, ProfileConfig};
+use crate::config::{LayerConfig, LcdConfig, LcdStatusPosition, ProfileConfig};
 use crate::lcd::{scale_rgb_to_bgr565, LCD_HEIGHT, LCD_WIDTH};
 
 #[derive(Debug, Clone)]
@@ -240,13 +240,11 @@ fn draw_badge(
     x - 5.0
 }
 
-/// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI in memory and converts it
-/// to BGR565 with Silent PWM software brightness scaling applied.
-pub fn render_grid(
+fn render_grid_pixmap(
     status: &HudStatus,
     cells: &[CellView; 12],
-    soft_brightness: f32,
-) -> Result<Vec<u16>> {
+    lcd_cfg: &LcdConfig,
+) -> Result<Pixmap> {
     let mut pixmap = Pixmap::new(LCD_WIDTH as u32, LCD_HEIGHT as u32)
         .context("failed to allocate 640x150 pixmap")?;
     pixmap.fill(Color::from_rgba8(0, 0, 0, 255));
@@ -256,14 +254,18 @@ pub fn render_grid(
         .as_deref()
         .and_then(|b| FontRef::try_from_slice(b).ok());
 
-    // 2x6 grid at top (y = 4..120) so all 12 labels sit above the puck's horizon.
     let card_w = 97.0f32;
     let card_h = 55.0f32;
     let col_gap = 6.0f32;
     let row_gap = 6.0f32;
     let left_x0 = 8.0f32;
     let right_x0 = 329.0f32;
-    let top_y0 = 4.0f32;
+    let (top_y0, bar_y, sep_y) = match lcd_cfg.status_position {
+        LcdStatusPosition::Top => (30.0f32, 0.0f32, 25.0f32),
+        LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => (4.0f32, 125.0f32, 124.0f32),
+    };
+    let num_px = lcd_cfg.cell_num_px.clamp(9.0, 18.0);
+    let base_label_px = lcd_cfg.cell_label_px.clamp(10.0, 24.0);
 
     for (idx, cell) in cells.iter().enumerate() {
         let row = idx / 6; // 0 = keys 1..6, 1 = keys 7..12
@@ -298,36 +300,37 @@ pub fn render_grid(
             font.as_ref(),
             &num_str,
             x + 6.0,
-            y + 18.0,
-            13.0,
+            y + 5.0 + num_px,
+            num_px,
             [195, 204, 220],
         );
 
         if !cell.label.is_empty() {
-            let mut font_px = 18.0f32;
+            let mut font_px = base_label_px;
             let max_w = card_w - 12.0;
             if measure_text_width(font.as_ref(), &cell.label, font_px) > max_w {
-                font_px = 14.0;
+                font_px = (base_label_px - 4.0).max(10.0);
             }
             let w = measure_text_width(font.as_ref(), &cell.label, font_px);
             let tx = x + ((card_w - w) * 0.5).max(5.0);
+            let label_y = y + 36.0 + (font_px * 0.32);
             draw_text(
                 &mut pixmap,
                 font.as_ref(),
                 &cell.label,
                 tx,
-                y + 42.0,
+                label_y.min(y + card_h - 6.0),
                 font_px,
                 [255, 255, 255],
             );
         }
     }
 
-    // Bottom status bar (y = 124..150)
+    // Status bar
     fill_rect(
         &mut pixmap,
         0.0,
-        124.0,
+        sep_y,
         LCD_WIDTH as f32,
         1.0,
         Color::from_rgba8(42, 46, 58, 255),
@@ -335,7 +338,7 @@ pub fn render_grid(
     fill_rect(
         &mut pixmap,
         0.0,
-        125.0,
+        bar_y,
         LCD_WIDTH as f32,
         25.0,
         Color::from_rgba8(14, 16, 22, 255),
@@ -348,19 +351,26 @@ pub fn render_grid(
         status.layer_index + 1,
         status.layer_count.max(1)
     );
+    let title_x = match lcd_cfg.status_position {
+        LcdStatusPosition::BottomCenter => {
+            let w = measure_text_width(font.as_ref(), &title, 14.0);
+            ((LCD_WIDTH as f32) - w) * 0.5
+        }
+        LcdStatusPosition::BottomLeft | LcdStatusPosition::Top => 10.0,
+    };
     draw_text(
         &mut pixmap,
         font.as_ref(),
         &title,
-        10.0,
-        142.0,
+        title_x.max(10.0),
+        bar_y + 17.0,
         14.0,
         [235, 240, 248],
     );
 
     // Right-aligned status badges
     let mut rx = (LCD_WIDTH as f32) - 8.0;
-    let badge_y = 128.0f32;
+    let badge_y = bar_y + 3.0;
     let led_bg = if status.led_on {
         Color::from_rgba8(14, 116, 144, 255)
     } else {
@@ -418,7 +428,49 @@ pub fn render_grid(
         );
     }
 
+    Ok(pixmap)
+}
+
+/// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI using custom layout/font settings
+/// and converts it to BGR565 with Silent PWM software brightness scaling applied.
+pub fn render_grid_with_cfg(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    soft_brightness: f32,
+) -> Result<Vec<u16>> {
+    let pixmap = render_grid_pixmap(status, cells, lcd_cfg)?;
     Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+}
+
+/// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI in memory and converts it
+/// to BGR565 with Silent PWM software brightness scaling applied.
+pub fn render_grid(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    soft_brightness: f32,
+) -> Result<Vec<u16>> {
+    render_grid_with_cfg(status, cells, &LcdConfig::default(), soft_brightness)
+}
+
+/// Renders the 640x150 LCD grid to a PNG preview matching Silent PWM brightness scaling.
+pub fn render_grid_png(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    soft_brightness: f32,
+) -> Result<Vec<u8>> {
+    let mut pixmap = render_grid_pixmap(status, cells, lcd_cfg)?;
+    let scale = soft_brightness.clamp(0.05, 1.0);
+    if (scale - 1.0).abs() > f32::EPSILON {
+        for px in pixmap.data_mut().as_chunks_mut::<4>().0 {
+            px[0] = ((px[0] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+            px[1] = ((px[1] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+            px[2] = ((px[2] as f32) * scale).round().clamp(0.0, 255.0) as u8;
+            px[3] = 255;
+        }
+    }
+    pixmap.encode_png().context("failed to encode LCD preview PNG")
 }
 
 fn pixmap_to_bgr565(pixmap: &Pixmap, soft_brightness: f32) -> Vec<u16> {
@@ -562,5 +614,29 @@ mod tests {
         let packets = encode_frame_packets(&bitmap).unwrap();
         assert_eq!(packets.len(), 1);
         assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
+    }
+
+    #[test]
+    fn test_render_grid_png_all_positions() {
+        let cfg = AppConfig::default_starter();
+        let profile = cfg.match_profile(Some("Plasticity.exe"));
+        let status = hud_status_from_profile(profile, 0, true);
+        let cells = cells_from_layer(&profile.layers[0]);
+
+        for pos in [
+            LcdStatusPosition::BottomLeft,
+            LcdStatusPosition::BottomCenter,
+            LcdStatusPosition::Top,
+        ] {
+            let lcd_cfg = LcdConfig {
+                status_position: pos,
+                cell_label_px: 16.0,
+                cell_num_px: 14.0,
+                ..LcdConfig::default()
+            };
+            let png = render_grid_png(&status, &cells, &lcd_cfg, 0.7).unwrap();
+            assert!(png.len() > 100);
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        }
     }
 }

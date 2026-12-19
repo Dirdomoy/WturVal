@@ -7,3 +7,4 @@ members = [
     "crates/wturval-siapp",
     "crates/wturval-navlib",
 ]
+exclude = ["crates/wturval-gui/src-tauri"]

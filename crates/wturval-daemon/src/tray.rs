@@ -43,6 +43,7 @@ pub fn run_tray_loop(
 ) -> Result<()> {
     let menu = Menu::new();
     let status_item = MenuItem::new("WturVal — Running", false, None);
+    let open_gui_item = MenuItem::new("Open Configurator", true, None);
     let open_cfg_item = MenuItem::new("Open config.toml", true, None);
     let reload_item = MenuItem::new("Reload config", true, None);
     let toggle_led_item = MenuItem::new("Toggle LED ring", true, None);
@@ -50,6 +51,7 @@ pub fn run_tray_loop(
 
     menu.append(&status_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
+    menu.append(&open_gui_item)?;
     menu.append(&open_cfg_item)?;
     menu.append(&reload_item)?;
     menu.append(&toggle_led_item)?;
@@ -63,6 +65,7 @@ pub fn run_tray_loop(
         .with_icon(build_tray_icon_rgba())
         .build()?;
 
+    let open_gui_id = open_gui_item.id().clone();
     let open_id = open_cfg_item.id().clone();
     let reload_id = reload_item.id().clone();
     let led_id = toggle_led_item.id().clone();
@@ -80,6 +83,8 @@ pub fn run_tray_loop(
                 let _ = tx.send(IpcCommand::ReloadConfig);
             } else if ev.id == led_id {
                 let _ = tx.send(IpcCommand::ToggleLed);
+            } else if ev.id == open_gui_id {
+                launch_configurator_or_config(config_path);
             } else if ev.id == open_id {
                 open_in_shell(config_path);
             }
@@ -108,6 +113,35 @@ fn pump_os_messages() {
 
 #[cfg(not(windows))]
 fn pump_os_messages() {}
+
+pub(crate) fn launch_configurator_or_config(config_path: &Path) {
+    let exe_name = if cfg!(windows) {
+        "wturval-gui.exe"
+    } else {
+        "wturval-gui"
+    };
+    if let Ok(curr) = std::env::current_exe() {
+        if let Some(dir) = curr.parent() {
+            let candidates = [
+                dir.join(exe_name),
+                dir.join("..")
+                    .join("..")
+                    .join("crates")
+                    .join("wturval-gui")
+                    .join("src-tauri")
+                    .join("target")
+                    .join("release")
+                    .join(exe_name),
+            ];
+            for candidate in candidates {
+                if candidate.is_file() && std::process::Command::new(&candidate).spawn().is_ok() {
+                    return;
+                }
+            }
+        }
+    }
+    open_in_shell(config_path);
+}
 
 fn open_in_shell(path: &Path) {
     #[cfg(windows)]
