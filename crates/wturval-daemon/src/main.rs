@@ -131,7 +131,9 @@ impl LcdWorker {
         let conn_bg = Arc::clone(&connected);
 
         let handle = thread::spawn(move || {
+            const MIN_SEND_GAP: Duration = Duration::from_millis(150);
             let mut lcd: Option<LcdDevice> = None;
+            let mut last_send: Option<Instant> = None;
             loop {
                 let job = {
                     let (lock, cv) = &*slot_bg;
@@ -160,6 +162,15 @@ impl LcdWorker {
                     continue;
                 }
                 if let Some(bmp) = job.into_bitmap() {
+                    if let Some(prev) = last_send {
+                        let elapsed = prev.elapsed();
+                        if elapsed < MIN_SEND_GAP {
+                            thread::sleep(MIN_SEND_GAP - elapsed);
+                        }
+                    }
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
                     if lcd.is_none() {
                         lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
                     }
@@ -167,6 +178,7 @@ impl LcdWorker {
                         if dev.send_bitmap(&bmp).is_err() {
                             lcd = None;
                         }
+                        last_send = Some(Instant::now());
                     }
                     conn_bg.store(lcd.is_some(), Ordering::Relaxed);
                 }

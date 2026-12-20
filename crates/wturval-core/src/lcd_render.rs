@@ -1142,5 +1142,30 @@ mod tests {
             );
             assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
         }
+
+        // Sweep 32 wave phases on the Desktop profile with larger fonts to ensure every
+        // Admiralty frame stays within one 0x11 packet (no 0x18 tiling desync).
+        let desktop = cfg.match_profile(None);
+        let d_status = hud_status_from_profile(desktop, 0, true);
+        let d_cells = cells_from_layer(&desktop.layers[0]);
+        let d_lcd_cfg = LcdConfig {
+            theme: LcdTheme::Admiralty,
+            cell_label_px: 18.0,
+            cell_num_px: 16.0,
+            status_position: LcdStatusPosition::BottomCenter,
+            ..LcdConfig::default()
+        };
+        for step in 0..32 {
+            let phase = (step as f32) * 0.2;
+            let bmp = render_grid_with_cfg_at(&d_status, &d_cells, &d_lcd_cfg, 0.5, phase).unwrap();
+            let packets = encode_frame_packets(&bmp).unwrap();
+            assert_eq!(
+                packets.len(),
+                1,
+                "Desktop Admiralty frame at phase={phase:.2} exceeded single USB packet ({} packets)",
+                packets.len()
+            );
+            assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
+        }
     }
 }

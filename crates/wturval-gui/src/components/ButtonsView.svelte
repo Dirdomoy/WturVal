@@ -98,10 +98,16 @@
 
   function applyHelmDom(): void {
     if (wheelGroupEl) {
-      wheelGroupEl.style.transform = `translate(${helmDxVal.toFixed(2)}px, ${helmDyVal.toFixed(2)}px) rotate(${wheelAngleVal.toFixed(2)}deg)`;
+      wheelGroupEl.setAttribute(
+        'transform',
+        `translate(${helmDxVal.toFixed(2)} ${helmDyVal.toFixed(2)}) rotate(${wheelAngleVal.toFixed(2)} 120 120)`,
+      );
     }
     if (needleGroupEl) {
-      needleGroupEl.style.transform = `rotate(${(needleAngleVal * 0.65).toFixed(2)}deg)`;
+      needleGroupEl.setAttribute(
+        'transform',
+        `rotate(${(needleAngleVal * 0.65).toFixed(2)} 120 120)`,
+      );
     }
     if (txTextEl) txTextEl.textContent = String(Math.round(helmDxVal * 24));
     if (tyTextEl) tyTextEl.textContent = String(Math.round(helmDyVal * 24));
@@ -320,7 +326,7 @@
   <section class="panel p-4 flex flex-col gap-3 min-h-0 overflow-hidden">
     {#if cfg && layer && profile}
       <div bind:this={stageEl} class="deck-stage">
-        <div class="deck-canvas" style:transform={`translate(-50%, -50%) scale(${deckScale.toFixed(4)})`}>
+        <div class="deck-canvas" style:--ds={deckScale.toFixed(4)}>
           {#if cfg.lcd.theme === 'admiralty'}
             <LcdSeaPreview
               cells={layer.lcd_cells}
@@ -424,7 +430,7 @@
                   <text x="34" y="124">W</text>
                 </g>
 
-                <g bind:this={needleGroupEl} class="helm-gpu">
+                <g bind:this={needleGroupEl} transform="rotate(0 120 120)">
                   <polygon points="120,44 126,120 120,120" fill="#b83440" />
                   <polygon points="120,44 114,120 120,120" fill="#7c1d26" />
                   <polygon points="120,196 114,120 120,120" fill="#6b5039" />
@@ -438,7 +444,7 @@
                 <circle cx="120" cy="120" r="106.5" fill="url(#compassDepth)" pointer-events="none" />
                 <circle cx="120" cy="120" r="106.5" fill="url(#compassBottomShade)" pointer-events="none" />
 
-                <g bind:this={wheelGroupEl} class="helm-gpu">
+                <g bind:this={wheelGroupEl} transform="translate(0 0) rotate(0 120 120)">
                   {#each SPOKES as deg}
                     <g transform={`rotate(${deg} 120 120)`}>
                       <rect x="116.8" y="28" width="6.4" height="76" rx="2" fill="#5d3a23" />

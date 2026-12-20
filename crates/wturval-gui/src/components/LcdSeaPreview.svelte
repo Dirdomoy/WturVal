@@ -174,9 +174,9 @@
           {#if showBuoy}
             <span
               class="buoy-dot mono"
-              style:width={`${buoySize}px`}
-              style:height={`${buoySize}px`}
-              style:font-size={`${buoyFont}px`}
+              style:width={`calc(${buoySize}px * var(--ds, 1))`}
+              style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              style:font-size={`calc(${buoyFont}px * var(--ds, 1))`}
             >
               {idx + 1}
             </span>
@@ -204,9 +204,9 @@
           {#if showBuoy}
             <span
               class="buoy-dot mono"
-              style:width={`${buoySize}px`}
-              style:height={`${buoySize}px`}
-              style:font-size={`${buoyFont}px`}
+              style:width={`calc(${buoySize}px * var(--ds, 1))`}
+              style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              style:font-size={`calc(${buoyFont}px * var(--ds, 1))`}
             >
               {realIdx + 1}
             </span>
