@@ -119,12 +119,18 @@ impl LcdJob {
     }
 }
 
-const MIN_LCD_FRAME_COOLDOWN: Duration = Duration::from_millis(130);
+const MIN_URGENT_LCD_COOLDOWN: Duration = Duration::from_millis(130);
+const MIN_WAVE_LCD_COOLDOWN: Duration = Duration::from_millis(185);
+const MAX_SAFE_WAVE_FPS: u8 = 5;
+
+fn clamp_wave_fps(fps: u8) -> u8 {
+    fps.min(MAX_SAFE_WAVE_FPS)
+}
 
 /// Renders, raw-deflate encodes, and sends MI_00 LCD frames on a dedicated background thread
 /// so HID 6DoF reads at 62.5 Hz never stall on USB Full-Speed bulk transfers.
-/// Safety guards against LCD snow: no ZLP packets, `usb_ctrl_lock` serializes MI_00 bulk_out
-/// against rare MI_01 Feature/Output writes, and `MIN_LCD_FRAME_COOLDOWN` paces back-to-back frames.
+/// Safety guards against LCD snow and MCU HID starvation: no ZLP packets, `usb_ctrl_lock`
+/// serializes MI_00 bulk_out against rare MI_01 writes, and cooldown `while`-loops pace frames.
 struct LcdWorker {
     in_slot: Arc<(Mutex<Option<LcdJob>>, Condvar)>,
     usb_ctrl_lock: Arc<Mutex<()>>,
@@ -226,21 +232,37 @@ impl LcdWorker {
                         }
                     }
 
-                    if let Some(done_at) = last_send_done {
-                        let elapsed = done_at.elapsed();
-                        if elapsed < MIN_LCD_FRAME_COOLDOWN {
-                            let rem = MIN_LCD_FRAME_COOLDOWN - elapsed;
-                            guard = match cv.wait_timeout(guard, rem) {
-                                Ok((g, _)) => g,
-                                Err(_) => return,
-                            };
-                            if shutdown.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen {
-                                continue;
-                            }
+                    while let Some(done_at) = last_send_done {
+                        if shutdown.load(Ordering::Relaxed)
+                            || conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen
+                        {
+                            break;
                         }
+                        if guard.is_none() && pending_urgent.is_none() {
+                            break;
+                        }
+                        let is_urgent =
+                            guard.as_ref().is_some_and(|j| j.urgent) || pending_urgent.is_some();
+                        let cooldown = if is_urgent {
+                            MIN_URGENT_LCD_COOLDOWN
+                        } else {
+                            MIN_WAVE_LCD_COOLDOWN
+                        };
+                        let elapsed = done_at.elapsed();
+                        if elapsed >= cooldown {
+                            break;
+                        }
+                        let rem = cooldown - elapsed;
+                        guard = match cv.wait_timeout(guard, rem) {
+                            Ok((g, _)) => g,
+                            Err(_) => return,
+                        };
+                    }
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen {
+                        continue;
                     }
 
                     let now_gen = conn_gen_bg.load(Ordering::Acquire);
@@ -819,7 +841,7 @@ fn run_daemon_loop(
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
-    let mut last_input_activity = Instant::now() - Duration::from_secs(5);
+    let mut last_input_activity = Instant::now();
     let mut last_os_input_tick = window::last_system_input_tick();
     let mut last_active_motion_rx: Option<Instant> = None;
     let mut hid_gap_max_at = Instant::now();
@@ -1230,12 +1252,14 @@ fn run_daemon_loop(
                 }
             }
             if last_input_activity.elapsed() >= Duration::from_secs(3) {
-                let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
-                let interval = Duration::from_millis(1000 / (fps as u64));
-                if last_wave_tick.elapsed() >= interval {
-                    last_wave_tick = Instant::now();
-                    wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
-                    lcd_worker.submit(state.build_lcd_job(wave_phase, false));
+                let fps = clamp_wave_fps(state.cfg.lcd.wave_fps);
+                if fps > 0 {
+                    let interval = Duration::from_millis(1000 / (fps as u64));
+                    if last_wave_tick.elapsed() >= interval {
+                        last_wave_tick = Instant::now();
+                        wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
+                        lcd_worker.submit(state.build_lcd_job(wave_phase, false));
+                    }
                 }
             }
         }
@@ -1603,5 +1627,14 @@ mod tests {
         // Returning to Plasticity re-enables OS-input wave pause
         state.on_foreground_process("Plasticity.exe");
         assert!(state.should_pause_waves_on_os_input());
+    }
+
+    #[test]
+    fn test_clamp_wave_fps() {
+        assert_eq!(super::clamp_wave_fps(0), 0);
+        assert_eq!(super::clamp_wave_fps(3), 3);
+        assert_eq!(super::clamp_wave_fps(5), 5);
+        assert_eq!(super::clamp_wave_fps(12), 5);
+        assert_eq!(super::clamp_wave_fps(255), 5);
     }
 }

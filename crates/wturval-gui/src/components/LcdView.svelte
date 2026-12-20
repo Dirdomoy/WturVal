@@ -12,6 +12,7 @@
   const layer = $derived(store.activeLayer);
   const cfg = $derived(store.config);
   const selectedCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
+  const displayWaveFps = $derived(Math.max(0, Math.min(5, cfg?.lcd.wave_fps ?? 5)));
 
   function setStatusPos(pos: LcdStatusPosition): void {
     if (!cfg) return;
@@ -27,7 +28,7 @@
 
   function setWaveFps(fps: number): void {
     if (!cfg) return;
-    cfg.lcd.wave_fps = Math.max(0, Math.min(12, Math.round(fps)));
+    cfg.lcd.wave_fps = Math.max(0, Math.min(5, Math.round(fps)));
   }
 
   function addUniquePaths(items: string[]): void {
@@ -197,10 +198,10 @@
             <div class="flex items-center justify-between gap-2">
               <span class="text-[12px] text-[var(--text-secondary)]">Частота волн Gerstner/Bayer</span>
               <div class="seg-group">
-                {#each [[0, '0 (Статика)'], [5, '5 FPS'], [12, '12 FPS']] as [val, lbl]}
+                {#each [[0, '0 (Статика)'], [3, '3 FPS'], [5, '5 FPS']] as [val, lbl]}
                   <button
                     type="button"
-                    class={['seg-btn py-0.5 px-2 text-[11px]', { active: (cfg.lcd.wave_fps ?? 5) === val }]}
+                    class={['seg-btn py-0.5 px-2 text-[11px]', { active: displayWaveFps === val }]}
                     onclick={() => setWaveFps(val as number)}
                   >
                     {lbl}
@@ -212,13 +213,13 @@
               type="range"
               class="w-full"
               min="0"
-              max="12"
+              max="5"
               step="1"
-              value={cfg.lcd.wave_fps ?? 5}
+              value={displayWaveFps}
               oninput={(e) => setWaveFps(Number((e.currentTarget as HTMLInputElement).value))}
             />
             <p class="text-[11px] text-[var(--text-muted)]">
-              Текущее значение: <span class="mono text-[#9be4d9]">{(cfg.lcd.wave_fps ?? 5) === 0 ? 'Статика' : `${cfg.lcd.wave_fps ?? 5} FPS`}</span>. По умолчанию 5 FPS безопасно благодаря последовательной USB-отправке; при движении шайбы волны автоматически ставятся на паузу.
+              Текущее значение: <span class="mono text-[#9be4d9]">{displayWaveFps === 0 ? 'Статика' : `${displayWaveFps} FPS`}</span>. Лимит контроллера SpaceMouse — до 5 FPS (при более высокой частоте USB-декомпрессор блокирует сенсор 6DoF); при активности шайбы волны ставятся на паузу.
             </p>
           </div>
         {/if}
