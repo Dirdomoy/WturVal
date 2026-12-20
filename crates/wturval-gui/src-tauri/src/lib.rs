@@ -13,40 +13,6 @@ use wturval_core::lcd_render::{cells_from_layer, hud_status_from_profile, render
 
 const DAEMON_IPC_ADDR: &str = "127.0.0.1:38413";
 
-const ALL_BUTTONS: [Button; 31] = [
-    Button::Key1,
-    Button::Key2,
-    Button::Key3,
-    Button::Key4,
-    Button::Key5,
-    Button::Key6,
-    Button::Key7,
-    Button::Key8,
-    Button::Key9,
-    Button::Key10,
-    Button::Key11,
-    Button::Key12,
-    Button::Esc,
-    Button::Enter,
-    Button::Tab,
-    Button::Shift,
-    Button::Ctrl,
-    Button::Alt,
-    Button::Space,
-    Button::Menu,
-    Button::Delete,
-    Button::V1,
-    Button::V2,
-    Button::V3,
-    Button::Roll,
-    Button::Top,
-    Button::Lock,
-    Button::Front,
-    Button::Right,
-    Button::Iso1,
-    Button::Fit,
-];
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigPayload {
     pub path: String,
@@ -151,7 +117,7 @@ fn button_id(btn: Button) -> String {
 }
 
 fn build_button_catalog() -> Vec<ButtonMeta> {
-    ALL_BUTTONS
+    Button::ALL
         .iter()
         .enumerate()
         .map(|(idx, &btn)| ButtonMeta {

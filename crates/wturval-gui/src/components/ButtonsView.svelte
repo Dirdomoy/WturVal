@@ -63,7 +63,7 @@
   const profile = $derived(store.activeProfile);
   const cfg = $derived(store.config);
   const selectedMeta = $derived(store.selectedButton);
-  const pressedSet = $derived(new Set(store.daemon?.pressed_buttons ?? []));
+  const pressedSet = $derived(new Set(store.pressedButtonIds));
   const activeCell = $derived(
     layer && selectedMeta && selectedMeta.function_index !== null
       ? layer.lcd_cells[selectedMeta.function_index] ?? null

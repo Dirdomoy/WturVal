@@ -231,6 +231,7 @@ struct DaemonState {
     soft_brightness: f32,
     display_override: DisplayOverride,
     last_axes: [f32; 6],
+    pressed_mask: u32,
     pressed_buttons: Vec<String>,
 }
 
@@ -251,6 +252,7 @@ impl DaemonState {
             soft_brightness: soft,
             display_override: DisplayOverride::None,
             last_axes: [0.0; 6],
+            pressed_mask: 0,
             pressed_buttons: Vec::new(),
         }
     }
@@ -628,7 +630,7 @@ fn run_daemon_loop(
                                 );
                                 let arr = axes.as_array();
                                 state.last_axes = arr;
-                                axes_bus.publish(arr);
+                                axes_bus.publish(arr, state.pressed_mask);
                                 if !axes.is_zero() {
                                     user_active = true;
                                     last_nonzero_motion = Instant::now();
@@ -654,6 +656,8 @@ fn run_daemon_loop(
                                 }
                             }
                             HidEvent::ButtonShort { codes, .. } => {
+                                state.pressed_mask = Button::mask_from_codes(codes);
+                                axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = codes
                                     .iter()
                                     .filter_map(|&c| Button::from_enterprise_code(c))
@@ -713,6 +717,10 @@ fn run_daemon_loop(
                         eprintln!("[HID] Disconnected ({e}).");
                         hid = None;
                         lcd = None;
+                        state.pressed_mask = 0;
+                        state.pressed_buttons.clear();
+                        state.last_axes = [0.0; 6];
+                        axes_bus.publish([0.0; 6], 0);
                         encoder.clear_pending();
                     }
                 }
@@ -721,6 +729,10 @@ fn run_daemon_loop(
                     eprintln!("[HID] Disconnected ({e}).");
                     hid = None;
                     lcd = None;
+                    state.pressed_mask = 0;
+                    state.pressed_buttons.clear();
+                    state.last_axes = [0.0; 6];
+                    axes_bus.publish([0.0; 6], 0);
                     encoder.clear_pending();
                 }
             }

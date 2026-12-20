@@ -46,6 +46,28 @@ pub fn parse_vk(name: &str) -> Option<u16> {
         "f10" => Some(0x79),
         "f11" => Some(0x7A),
         "f12" => Some(0x7B),
+        "numpad0" => Some(0x60),
+        "numpad1" => Some(0x61),
+        "numpad2" => Some(0x62),
+        "numpad3" => Some(0x63),
+        "numpad4" => Some(0x64),
+        "numpad5" => Some(0x65),
+        "numpad6" => Some(0x66),
+        "numpad7" => Some(0x67),
+        "numpad8" => Some(0x68),
+        "numpad9" => Some(0x69),
+        "numpadadd" => Some(0x6B),
+        "numpadsub" => Some(0x6D),
+        "numpaddot" | "numpaddecimal" => Some(0x6E),
+        "numpaddivide" => Some(0x6F),
+        "slash" | "/" => Some(0xBF),
+        "period" | "." => Some(0xBE),
+        "comma" | "," => Some(0xBC),
+        "minus" | "-" => Some(0xBD),
+        "equal" | "=" => Some(0xBB),
+        "bracketleft" | "[" => Some(0xDB),
+        "bracketright" | "]" => Some(0xDD),
+        "backquote" | "~" => Some(0xC0),
         "volumemute" | "mute" => Some(0xAD),
         "volumedown" => Some(0xAE),
         "volumeup" => Some(0xAF),
@@ -309,6 +331,11 @@ mod tests {
         assert_eq!(parse_vk("F12"), Some(0x7B));
         assert_eq!(parse_vk("Space"), Some(0x20));
         assert_eq!(parse_vk("VolumeUp"), Some(0xAF));
+        assert_eq!(parse_vk("Numpad7"), Some(0x67));
+        assert_eq!(parse_vk("NumpadDot"), Some(0x6E));
+        assert_eq!(parse_vk("NumpadDivide"), Some(0x6F));
+        assert_eq!(parse_vk("/"), Some(0xBF));
+        assert_eq!(parse_vk("."), Some(0xBE));
         assert_eq!(parse_vk("nonexistent_key"), None);
     }
 

@@ -214,8 +214,32 @@ fn cell(label: &str, accent: &str) -> LcdCellConfig {
     }
 }
 
+fn short_act(action: Action) -> ButtonBinding {
+    ButtonBinding {
+        short: Some(action),
+        long: None,
+    }
+}
+
+fn key_act(key: &str) -> ButtonBinding {
+    short_act(Action::Key {
+        key: key.to_string(),
+    })
+}
+
+fn combo_act(keys: &[&str]) -> ButtonBinding {
+    short_act(Action::Combo {
+        keys: keys.iter().map(|s| (*s).to_string()).collect(),
+    })
+}
+
 fn base_bindings() -> HashMap<Button, ButtonBinding> {
     let mut map = HashMap::new();
+    map.insert(Button::Esc, key_act("Esc"));
+    map.insert(Button::Enter, key_act("Enter"));
+    map.insert(Button::Tab, key_act("Tab"));
+    map.insert(Button::Delete, key_act("Delete"));
+    map.insert(Button::Space, key_act("Space"));
     map.insert(
         Button::Lock,
         ButtonBinding {
@@ -227,10 +251,38 @@ fn base_bindings() -> HashMap<Button, ButtonBinding> {
         Button::Menu,
         ButtonBinding {
             short: Some(Action::NextLayer),
-            long: None,
+            long: Some(Action::OpenConfig),
         },
     );
     map
+}
+
+fn bind_numpad_views(b: &mut HashMap<Button, ButtonBinding>, fit_key: &str, add_iso: bool) {
+    b.insert(
+        Button::Top,
+        ButtonBinding {
+            short: Some(Action::Key { key: "Numpad7".to_string() }),
+            long: Some(Action::Combo { keys: vec!["Ctrl".to_string(), "Numpad7".to_string()] }),
+        },
+    );
+    b.insert(
+        Button::Front,
+        ButtonBinding {
+            short: Some(Action::Key { key: "Numpad1".to_string() }),
+            long: Some(Action::Combo { keys: vec!["Ctrl".to_string(), "Numpad1".to_string()] }),
+        },
+    );
+    b.insert(
+        Button::Right,
+        ButtonBinding {
+            short: Some(Action::Key { key: "Numpad3".to_string() }),
+            long: Some(Action::Combo { keys: vec!["Ctrl".to_string(), "Numpad3".to_string()] }),
+        },
+    );
+    b.insert(Button::Fit, key_act(fit_key));
+    if add_iso {
+        b.insert(Button::Iso1, key_act("Numpad0"));
+    }
 }
 
 impl AppConfig {
@@ -259,20 +311,18 @@ impl AppConfig {
                 ],
                 bindings: {
                     let mut b = base_bindings();
-                    b.insert(
-                        Button::Key11,
-                        ButtonBinding {
-                            short: Some(Action::ToggleLed),
-                            long: None,
-                        },
-                    );
-                    b.insert(
-                        Button::Key12,
-                        ButtonBinding {
-                            short: Some(Action::NextLayer),
-                            long: None,
-                        },
-                    );
+                    b.insert(Button::Key1, combo_act(&["Ctrl", "C"]));
+                    b.insert(Button::Key2, combo_act(&["Ctrl", "V"]));
+                    b.insert(Button::Key3, combo_act(&["Ctrl", "Z"]));
+                    b.insert(Button::Key4, combo_act(&["Ctrl", "Shift", "Z"]));
+                    b.insert(Button::Key5, key_act("VolumeMute"));
+                    b.insert(Button::Key6, key_act("MediaPlayPause"));
+                    b.insert(Button::Key7, combo_act(&["Alt", "Left"]));
+                    b.insert(Button::Key8, combo_act(&["Alt", "Right"]));
+                    b.insert(Button::Key9, combo_act(&["Ctrl", "Shift", "Tab"]));
+                    b.insert(Button::Key10, combo_act(&["Ctrl", "Tab"]));
+                    b.insert(Button::Key11, short_act(Action::ToggleLed));
+                    b.insert(Button::Key12, short_act(Action::NextLayer));
                     b
                 },
             }],
@@ -303,13 +353,19 @@ impl AppConfig {
                     ],
                     bindings: {
                         let mut b = base_bindings();
-                        b.insert(
-                            Button::Key12,
-                            ButtonBinding {
-                                short: Some(Action::CycleSpeed),
-                                long: None,
-                            },
-                        );
+                        b.insert(Button::Key1, key_act("E"));
+                        b.insert(Button::Key2, key_act("B"));
+                        b.insert(Button::Key3, key_act("Q"));
+                        b.insert(Button::Key4, key_act("O"));
+                        b.insert(Button::Key5, key_act("J"));
+                        b.insert(Button::Key6, key_act("C"));
+                        b.insert(Button::Key7, key_act("H"));
+                        b.insert(Button::Key8, combo_act(&["Shift", "H"]));
+                        b.insert(Button::Key9, combo_act(&["Alt", "X"]));
+                        b.insert(Button::Key10, combo_act(&["Shift", "D"]));
+                        b.insert(Button::Key11, combo_act(&["Alt", "Z"]));
+                        b.insert(Button::Key12, short_act(Action::CycleSpeed));
+                        bind_numpad_views(&mut b, "/", true);
                         b
                     },
                 },
@@ -329,7 +385,23 @@ impl AppConfig {
                         cell("LED", "#4EA89B"),
                         cell("Layer", "#ECCF68"),
                     ],
-                    bindings: base_bindings(),
+                    bindings: {
+                        let mut b = base_bindings();
+                        b.insert(Button::Key1, key_act("Numpad5"));
+                        b.insert(Button::Key2, key_act("G"));
+                        b.insert(Button::Key3, key_act("N"));
+                        b.insert(Button::Key4, combo_act(&["Ctrl", "Z"]));
+                        b.insert(Button::Key5, combo_act(&["Ctrl", "Shift", "Z"]));
+                        b.insert(Button::Key6, combo_act(&["Ctrl", "S"]));
+                        b.insert(Button::Key7, short_act(Action::ToggleLockRotation));
+                        b.insert(Button::Key8, short_act(Action::ToggleLockTranslation));
+                        b.insert(Button::Key9, short_act(Action::ToggleDominantAxis));
+                        b.insert(Button::Key10, short_act(Action::CycleSpeed));
+                        b.insert(Button::Key11, short_act(Action::ToggleLed));
+                        b.insert(Button::Key12, short_act(Action::NextLayer));
+                        bind_numpad_views(&mut b, "/", true);
+                        b
+                    },
                 },
             ],
         };
@@ -356,7 +428,14 @@ impl AppConfig {
                     cell("Undo", "#FEBC90"),
                     cell("Redo", "#FEBC90"),
                 ],
-                bindings: base_bindings(),
+                bindings: {
+                    let mut b = base_bindings();
+                    b.insert(Button::Key8, key_act("W"));
+                    b.insert(Button::Key11, combo_act(&["Ctrl", "Z"]));
+                    b.insert(Button::Key12, combo_act(&["Ctrl", "Y"]));
+                    b.insert(Button::Fit, key_act("F"));
+                    b
+                },
             }],
         };
 
@@ -382,7 +461,23 @@ impl AppConfig {
                     cell("Redo", "#FEBC90"),
                     cell("Render", "#932B35"),
                 ],
-                bindings: base_bindings(),
+                bindings: {
+                    let mut b = base_bindings();
+                    b.insert(Button::Key1, key_act("Tab"));
+                    b.insert(Button::Key2, combo_act(&["Shift", "Z"]));
+                    b.insert(Button::Key3, combo_act(&["Alt", "Z"]));
+                    b.insert(Button::Key4, key_act("G"));
+                    b.insert(Button::Key5, key_act("R"));
+                    b.insert(Button::Key6, key_act("S"));
+                    b.insert(Button::Key7, key_act("NumpadDivide"));
+                    b.insert(Button::Key8, combo_act(&["Shift", "C"]));
+                    b.insert(Button::Key9, combo_act(&["Alt", "Shift", "Z"]));
+                    b.insert(Button::Key10, combo_act(&["Ctrl", "Z"]));
+                    b.insert(Button::Key11, combo_act(&["Ctrl", "Shift", "Z"]));
+                    b.insert(Button::Key12, key_act("F12"));
+                    bind_numpad_views(&mut b, "NumpadDot", true);
+                    b
+                },
             }],
         };
 
@@ -412,7 +507,23 @@ impl AppConfig {
                     cell("Save", "#4EA89B"),
                     cell("Speed", "#ECCF68"),
                 ],
-                bindings: base_bindings(),
+                bindings: {
+                    let mut b = base_bindings();
+                    b.insert(Button::Key1, key_act("Q"));
+                    b.insert(Button::Key2, key_act("W"));
+                    b.insert(Button::Key3, key_act("E"));
+                    b.insert(Button::Key4, key_act("R"));
+                    b.insert(Button::Key5, key_act("T"));
+                    b.insert(Button::Key6, key_act("Y"));
+                    b.insert(Button::Key7, key_act("F5"));
+                    b.insert(Button::Key8, key_act("F6"));
+                    b.insert(Button::Key9, key_act("F"));
+                    b.insert(Button::Key10, combo_act(&["Ctrl", "Z"]));
+                    b.insert(Button::Key11, combo_act(&["Ctrl", "S"]));
+                    b.insert(Button::Key12, short_act(Action::CycleSpeed));
+                    bind_numpad_views(&mut b, "F", false);
+                    b
+                },
             }],
         };
 

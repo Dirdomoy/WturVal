@@ -82,6 +82,40 @@ pub enum Button {
 }
 
 impl Button {
+    pub const ALL: [Self; 31] = [
+        Self::Key1,
+        Self::Key2,
+        Self::Key3,
+        Self::Key4,
+        Self::Key5,
+        Self::Key6,
+        Self::Key7,
+        Self::Key8,
+        Self::Key9,
+        Self::Key10,
+        Self::Key11,
+        Self::Key12,
+        Self::Esc,
+        Self::Enter,
+        Self::Tab,
+        Self::Shift,
+        Self::Ctrl,
+        Self::Alt,
+        Self::Space,
+        Self::Menu,
+        Self::Delete,
+        Self::V1,
+        Self::V2,
+        Self::V3,
+        Self::Roll,
+        Self::Top,
+        Self::Lock,
+        Self::Front,
+        Self::Right,
+        Self::Iso1,
+        Self::Fit,
+    ];
+
     pub const ALL_FUNCTION_KEYS: [Self; 12] = [
         Self::Key1,
         Self::Key2,
@@ -171,6 +205,53 @@ impl Button {
         }
     }
 
+    /// Canonical bit index (0..31) matching `Button::ALL` order for compact telemetry masks.
+    pub const fn bit_index(self) -> u8 {
+        match self {
+            Self::Key1 => 0,
+            Self::Key2 => 1,
+            Self::Key3 => 2,
+            Self::Key4 => 3,
+            Self::Key5 => 4,
+            Self::Key6 => 5,
+            Self::Key7 => 6,
+            Self::Key8 => 7,
+            Self::Key9 => 8,
+            Self::Key10 => 9,
+            Self::Key11 => 10,
+            Self::Key12 => 11,
+            Self::Esc => 12,
+            Self::Enter => 13,
+            Self::Tab => 14,
+            Self::Shift => 15,
+            Self::Ctrl => 16,
+            Self::Alt => 17,
+            Self::Space => 18,
+            Self::Menu => 19,
+            Self::Delete => 20,
+            Self::V1 => 21,
+            Self::V2 => 22,
+            Self::V3 => 23,
+            Self::Roll => 24,
+            Self::Top => 25,
+            Self::Lock => 26,
+            Self::Front => 27,
+            Self::Right => 28,
+            Self::Iso1 => 29,
+            Self::Fit => 30,
+        }
+    }
+
+    pub fn mask_from_codes(codes: &[u8]) -> u32 {
+        let mut mask = 0u32;
+        for &code in codes {
+            if let Some(btn) = Self::from_enterprise_code(code) {
+                mask |= 1u32 << btn.bit_index();
+            }
+        }
+        mask
+    }
+
     /// Label for hardware `ReportID 0x1D` long press on Enterprise view keys.
     pub const fn long_press_label(self) -> Option<&'static str> {
         match self {
@@ -214,5 +295,16 @@ mod tests {
         assert_eq!(buttons.len(), 31);
         assert_eq!(Button::Roll.long_press_label(), Some("Roll -90"));
         assert_eq!(Button::Key1.long_press_label(), None);
+
+        for (idx, &btn) in Button::ALL.iter().enumerate() {
+            assert_eq!(btn.bit_index() as usize, idx);
+        }
+        let mask = Button::mask_from_codes(&[0x0D, 0x01, 0x02]);
+        assert_eq!(
+            mask,
+            (1u32 << Button::Key1.bit_index())
+                | (1u32 << Button::Menu.bit_index())
+                | (1u32 << Button::Fit.bit_index())
+        );
     }
 }

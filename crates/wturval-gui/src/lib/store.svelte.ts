@@ -80,11 +80,28 @@ export class AppStore {
   loadError = $state<string | null>(null);
 
   // Non-reactive high-frequency 6DoF telemetry channel (direct binary WebSocket)
+  wsConnected = $state<boolean>(false);
+  livePressedMask = $state<number>(0);
   liveAxes: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private axesListeners = new Set<(axes: readonly number[]) => void>();
   private axesWs: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWsAxesMs = 0;
+
+  pressedButtonIds = $derived.by<string[]>(() => {
+    if (this.wsConnected) {
+      const mask = this.livePressedMask >>> 0;
+      if (mask === 0) return [];
+      const out: string[] = [];
+      for (let i = 0; i < this.buttons.length && i < 32; i++) {
+        if (((mask >>> i) & 1) !== 0) {
+          out.push(this.buttons[i].id);
+        }
+      }
+      return out;
+    }
+    return this.daemon?.pressed_buttons ?? [];
+  });
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -175,10 +192,19 @@ export class AppStore {
     try {
       const ws = new WebSocket('ws://127.0.0.1:38413/ws/axes');
       ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        this.wsConnected = true;
+      };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 24) {
           this.lastWsAxesMs = performance.now();
           this.pushAxes(new Float32Array(ev.data, 0, 6));
+          if (ev.data.byteLength >= 28) {
+            const mask = new DataView(ev.data).getUint32(24, true);
+            if (mask !== this.livePressedMask) {
+              this.livePressedMask = mask;
+            }
+          }
         }
       };
       ws.onerror = () => {
@@ -186,6 +212,8 @@ export class AppStore {
       };
       ws.onclose = () => {
         if (this.axesWs === ws) this.axesWs = null;
+        this.wsConnected = false;
+        this.livePressedMask = 0;
         if (!this.stopped) {
           this.wsReconnectTimer = setTimeout(() => this.connectAxesWs(), 1000);
         }

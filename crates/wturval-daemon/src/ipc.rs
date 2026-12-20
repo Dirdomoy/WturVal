@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use wturval_core::lcd_render::WidgetLine;
 
-type AxesState = (Mutex<(u64, [f32; 6])>, Condvar);
+type AxesState = (Mutex<(u64, [f32; 6], u32)>, Condvar);
 
 #[derive(Clone)]
 pub struct AxesBroadcaster {
@@ -19,28 +19,29 @@ pub struct AxesBroadcaster {
 impl AxesBroadcaster {
     pub fn new() -> Self {
         Self {
-            inner: Arc::new((Mutex::new((0, [0.0; 6])), Condvar::new())),
+            inner: Arc::new((Mutex::new((0, [0.0; 6], 0)), Condvar::new())),
         }
     }
 
-    pub fn publish(&self, axes: [f32; 6]) {
+    pub fn publish(&self, axes: [f32; 6], buttons_mask: u32) {
         let (lock, cv) = &*self.inner;
         if let Ok(mut g) = lock.lock() {
             g.0 = g.0.wrapping_add(1);
             g.1 = axes;
+            g.2 = buttons_mask;
             cv.notify_all();
         }
     }
 
-    pub fn current(&self) -> (u64, [f32; 6]) {
+    pub fn current(&self) -> (u64, [f32; 6], u32) {
         self.inner
             .0
             .lock()
             .map(|g| *g)
-            .unwrap_or((0, [0.0; 6]))
+            .unwrap_or((0, [0.0; 6], 0))
     }
 
-    pub fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, [f32; 6])> {
+    pub fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, [f32; 6], u32)> {
         let (lock, cv) = &*self.inner;
         let guard = lock.lock().ok()?;
         if guard.0 != last_seq {
@@ -149,14 +150,15 @@ fn ws_accept_key(client_key: &str) -> String {
     base64_encode(&sha1_digest(input.as_bytes()))
 }
 
-fn encode_ws_axes_frame(axes: [f32; 6]) -> [u8; 26] {
-    let mut frame = [0u8; 26];
+fn encode_ws_axes_frame(axes: [f32; 6], buttons_mask: u32) -> [u8; 30] {
+    let mut frame = [0u8; 30];
     frame[0] = 0x82; // FIN = 1, opcode = binary
-    frame[1] = 24;   // unmasked server->client, 6 * f32 LE payload
+    frame[1] = 28;   // unmasked server->client: 6 * f32 LE + u32 button mask LE
     for (i, val) in axes.into_iter().enumerate() {
         let off = 2 + i * 4;
         frame[off..off + 4].copy_from_slice(&val.to_le_bytes());
     }
+    frame[26..30].copy_from_slice(&buttons_mask.to_le_bytes());
     frame
 }
 
@@ -326,14 +328,22 @@ fn handle_client(
             let bus = axes_bus.clone();
             let stop = Arc::clone(shutdown);
             thread::spawn(move || {
-                let (mut last_seq, init_axes) = bus.current();
-                if stream.write_all(&encode_ws_axes_frame(init_axes)).is_err() {
+                let (mut last_seq, init_axes, init_mask) = bus.current();
+                if stream
+                    .write_all(&encode_ws_axes_frame(init_axes, init_mask))
+                    .is_err()
+                {
                     return;
                 }
                 while !stop.load(Ordering::Relaxed) {
-                    if let Some((seq, axes)) = bus.wait_next(last_seq, Duration::from_millis(250)) {
+                    if let Some((seq, axes, mask)) =
+                        bus.wait_next(last_seq, Duration::from_millis(250))
+                    {
                         last_seq = seq;
-                        if stream.write_all(&encode_ws_axes_frame(axes)).is_err() {
+                        if stream
+                            .write_all(&encode_ws_axes_frame(axes, mask))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -420,13 +430,17 @@ mod tests {
     #[test]
     fn test_encode_ws_axes_frame() {
         let axes = [0.25f32, -0.5, 0.75, -1.0, 0.0, 0.125];
-        let frame = encode_ws_axes_frame(axes);
+        let mask = 0x4008_0001u32;
+        let frame = encode_ws_axes_frame(axes, mask);
+        assert_eq!(frame.len(), 30);
         assert_eq!(frame[0], 0x82);
-        assert_eq!(frame[1], 24);
+        assert_eq!(frame[1], 28);
         for (i, expected) in axes.into_iter().enumerate() {
             let off = 2 + i * 4;
             let got = f32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]]);
             assert_eq!(got, expected);
         }
+        let got_mask = u32::from_le_bytes([frame[26], frame[27], frame[28], frame[29]]);
+        assert_eq!(got_mask, mask);
     }
 }

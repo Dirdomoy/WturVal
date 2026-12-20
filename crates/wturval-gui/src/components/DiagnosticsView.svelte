@@ -192,12 +192,12 @@
     <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
       <h3 class="serif text-[16px] font-bold text-[#eccf68]">Нажатые кнопки</h3>
       <span class="mono text-[11.5px] text-[var(--text-muted)]">
-        {d?.pressed_buttons.length ?? 0} активных
+        {store.pressedButtonIds.length} активных
       </span>
     </div>
-    {#if d && d.pressed_buttons.length > 0}
+    {#if store.pressedButtonIds.length > 0}
       <div class="flex flex-wrap gap-1.5">
-        {#each d.pressed_buttons as btn}
+        {#each store.pressedButtonIds as btn}
           <span class="badge badge-accent mono">{btn}</span>
         {/each}
       </div>
