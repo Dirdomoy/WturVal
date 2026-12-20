@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
   import { store } from '../lib/store.svelte';
   import type { LcdStatusPosition } from '../lib/types';
 
@@ -17,12 +18,31 @@
     store.schedulePreview(40);
   }
 
-  function addScreensaverPath(): void {
+  function addUniquePaths(items: string[]): void {
     if (!cfg) return;
+    for (const raw of items) {
+      const clean = raw.trim();
+      if (clean && !cfg.screensaver.paths.includes(clean)) {
+        cfg.screensaver.paths.push(clean);
+      }
+    }
+  }
+
+  function addScreensaverPath(): void {
     const clean = newPathInput.trim();
     if (!clean) return;
-    cfg.screensaver.paths.push(clean);
+    addUniquePaths([clean]);
     newPathInput = '';
+  }
+
+  async function browseFiles(): Promise<void> {
+    const files = await pickScreensaverFiles();
+    addUniquePaths(files);
+  }
+
+  async function browseFolder(): Promise<void> {
+    const folder = await pickScreensaverFolder();
+    if (folder) addUniquePaths([folder]);
   }
 
   function removeScreensaverPath(idx: number): void {
@@ -298,9 +318,9 @@
         </div>
       </div>
 
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
         <input
-          class="field flex-1"
+          class="field flex-1 min-w-[220px]"
           type="text"
           placeholder="Путь к JPG / PNG / GIF / MP4 или папке (например: D:\Wallpapers\LCD)"
           bind:value={newPathInput}
@@ -308,7 +328,13 @@
             if (e.key === 'Enter') addScreensaverPath();
           }}
         />
-        <button type="button" class="btn-secondary" onclick={addScreensaverPath}>
+        <button type="button" class="btn-secondary" onclick={browseFiles}>
+          Файл...
+        </button>
+        <button type="button" class="btn-secondary" onclick={browseFolder}>
+          Папка...
+        </button>
+        <button type="button" class="btn-primary" onclick={addScreensaverPath}>
           Добавить
         </button>
       </div>

@@ -59,9 +59,15 @@
   const layer = $derived(store.activeLayer);
   const selectedMeta = $derived(store.selectedButton);
   const pressedSet = $derived(new Set(store.daemon?.pressed_buttons ?? []));
-  const puckOffset = $derived({
-    x: (store.daemon?.last_axes[0] ?? 0) * 14,
-    y: -(store.daemon?.last_axes[1] ?? 0) * 14,
+  const puckTransform = $derived.by(() => {
+    const a = store.daemon?.last_axes;
+    const tx = (a?.[0] ?? 0) * 14;
+    const ty = (a?.[1] ?? 0) * 14;
+    const tz = a?.[2] ?? 0;
+    const rz = a?.[5] ?? 0;
+    const scale = 1 - tz * 0.07;
+    const rot = rz * 24;
+    return `translate(${250 + tx} ${296 + ty}) rotate(${rot}) scale(${scale})`;
   });
 
   function isBound(btnId: string): boolean {
@@ -148,10 +154,11 @@
           opacity={store.daemon?.led_on === false ? 0.5 : 0.85}
         />
         <!-- Movable puck cap -->
-        <g transform={`translate(${puckOffset.x}, ${puckOffset.y})`}>
-          <circle cx="250" cy="296" r="56" fill="#1e2430" stroke="#3b4457" stroke-width="1.5" />
-          <circle cx="250" cy="296" r="46" fill="#171c25" stroke="#2a3140" stroke-width="1" />
-          <text x="250" y="300" text-anchor="middle" fill="#7c8aa0" font-size="10.5" font-weight="600">
+        <g transform={puckTransform}>
+          <circle cx="0" cy="0" r="56" fill="#1e2430" stroke="#3b4457" stroke-width="1.5" />
+          <circle cx="0" cy="0" r="46" fill="#171c25" stroke="#2a3140" stroke-width="1" />
+          <line x1="0" y1="-44" x2="0" y2="-35" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" opacity="0.85" />
+          <text x="0" y="4" text-anchor="middle" fill="#7c8aa0" font-size="10.5" font-weight="600">
             6DoF
           </text>
         </g>

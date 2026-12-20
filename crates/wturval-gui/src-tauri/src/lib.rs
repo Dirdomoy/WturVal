@@ -485,6 +485,36 @@ async fn stop_daemon() -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn pick_screensaver_files() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Медиа (JPG, PNG, GIF, Видео)",
+                &["jpg", "jpeg", "png", "gif", "mp4", "webm", "mkv", "mov", "avi"],
+            )
+            .pick_files()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn pick_screensaver_folder() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
 async fn render_lcd_preview(
     profile_idx: usize,
     layer_idx: usize,
@@ -724,6 +754,8 @@ pub fn run() {
             daemon_control,
             start_daemon,
             stop_daemon,
+            pick_screensaver_files,
+            pick_screensaver_folder,
             render_lcd_preview,
             list_button_catalog,
             inspect_integrations,

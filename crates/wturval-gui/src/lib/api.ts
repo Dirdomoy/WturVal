@@ -150,6 +150,16 @@ export async function stopDaemon(): Promise<boolean> {
   return invoke<boolean>('stop_daemon');
 }
 
+export async function pickScreensaverFiles(): Promise<string[]> {
+  if (!isTauri()) return [];
+  return invoke<string[]>('pick_screensaver_files');
+}
+
+export async function pickScreensaverFolder(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>('pick_screensaver_folder');
+}
+
 export async function renderLcdPreview(
   profileIdx: number,
   layerIdx: number,

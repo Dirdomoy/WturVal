@@ -388,10 +388,19 @@ fn run_daemon_loop(
                     if let Ok(new_cfg) = AppConfig::load_or_create(&state.config_path) {
                         tracker.set_long_press_ms(new_cfg.long_press_ms);
                         idle_mgr.reload_slides(&new_cfg.screensaver);
+                        if let DisplayOverride::Screensaver(ref active_path) = state.display_override {
+                            if !new_cfg.screensaver.enabled || !idle_mgr.contains_slide(active_path) {
+                                media_player = None;
+                                state.display_override = DisplayOverride::None;
+                                idle_mgr.clear_screensaver();
+                            }
+                        }
                         state.soft_brightness = new_cfg.lcd.soft_brightness.clamp(0.05, 1.0);
                         state.cfg = new_cfg;
                         state.switch_profile_for_process(state.active_process.as_deref().map(|s| s.to_string()).as_deref());
-                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                        if media_player.is_none() {
+                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                        }
                     }
                 }
                 IpcCommand::ToggleLed => {

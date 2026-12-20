@@ -77,6 +77,17 @@ impl IdleManager {
         self.slides = collect_slides(&ss.paths);
     }
 
+    pub fn contains_slide(&self, path: &Path) -> bool {
+        self.slides.iter().any(|p| p == path)
+    }
+
+    pub fn clear_screensaver(&mut self) {
+        if matches!(self.phase, IdlePhase::Screensaver { .. }) {
+            self.phase = IdlePhase::Active;
+            self.last_slide_at = None;
+        }
+    }
+
     pub fn phase(&self) -> IdlePhase {
         self.phase
     }
@@ -184,6 +195,29 @@ mod tests {
             mgr.on_activity(t0 + Duration::from_secs(620)),
             IdleTransition::WakeUp
         );
+        assert_eq!(mgr.phase(), IdlePhase::Active);
+    }
+
+    #[test]
+    fn test_reload_slides_clears_removed_active_screensaver() {
+        let t0 = Instant::now();
+        let lcd = LcdConfig::default();
+        let ss = ScreensaverConfig {
+            enabled: true,
+            start_after_secs: 5,
+            interval_secs: 15,
+            max_fps: 12,
+            paths: vec![],
+        };
+        let mut mgr = IdleManager::new(t0, &ss);
+        mgr.slides = vec![PathBuf::from("keep.png")];
+        assert!(mgr.contains_slide(Path::new("keep.png")));
+        assert!(!mgr.contains_slide(Path::new("removed.gif")));
+        assert_eq!(
+            mgr.tick(t0 + Duration::from_secs(5), &lcd, &ss),
+            IdleTransition::ShowScreensaver(PathBuf::from("keep.png"))
+        );
+        mgr.clear_screensaver();
         assert_eq!(mgr.phase(), IdlePhase::Active);
     }
 }
