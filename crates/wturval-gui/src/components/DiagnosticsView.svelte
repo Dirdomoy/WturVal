@@ -158,6 +158,38 @@
       </div>
     </div>
 
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3 text-[12px]">
+      <div class="panel-inset p-3">
+        <div class="text-[11px] text-[var(--text-muted)] mb-1">HID интервал</div>
+        <div class="mono font-semibold text-[#f3e3cc]">
+          {d && d.hid_gap_avg_ms > 0 ? `${d.hid_gap_avg_ms.toFixed(1)} мс` : '—'}
+        </div>
+      </div>
+      <div class="panel-inset p-3">
+        <div class="text-[11px] text-[var(--text-muted)] mb-1">Пик HID (3с)</div>
+        <div
+          class="mono font-semibold"
+          style:color={d && d.hid_gap_max_ms >= 30 ? '#ffb299' : '#9be4d9'}
+        >
+          {d && d.hid_gap_max_ms > 0 ? `${d.hid_gap_max_ms.toFixed(1)} мс` : '—'}
+        </div>
+      </div>
+      <div class="panel-inset p-3">
+        <div class="text-[11px] text-[var(--text-muted)] mb-1">Burst FIFO (3с)</div>
+        <div class="mono font-semibold text-[#f3e3cc]">
+          {d ? `${d.hid_burst_max} пак.` : '—'}
+        </div>
+      </div>
+      <div class="panel-inset p-3">
+        <div class="text-[11px] text-[var(--text-muted)] mb-1">LCD USB bulk</div>
+        <div class="mono font-semibold text-[#f3e3cc]">
+          {d && d.lcd_send_ms > 0
+            ? `${d.lcd_send_ms.toFixed(1)} мс (${(d.lcd_packet_bytes / 1024).toFixed(1)} КБ)`
+            : '—'}
+        </div>
+      </div>
+    </div>
+
     <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-[rgba(130,88,62,0.35)] text-[11.5px]">
       <span class={d?.led_on ? 'badge badge-ok' : 'badge badge-muted'}>
         LED: {d ? (d.led_on ? 'Вкл' : 'Выкл') : '—'}

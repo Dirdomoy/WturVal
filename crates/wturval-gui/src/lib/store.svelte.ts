@@ -41,6 +41,11 @@ function daemonMetaEqual(a: DaemonStatus | null, b: DaemonStatus | null): boolea
     a.led_on !== b.led_on ||
     a.soft_brightness !== b.soft_brightness ||
     a.idle_phase !== b.idle_phase ||
+    Math.round(a.hid_gap_avg_ms * 10) !== Math.round(b.hid_gap_avg_ms * 10) ||
+    Math.round(a.hid_gap_max_ms * 10) !== Math.round(b.hid_gap_max_ms * 10) ||
+    a.hid_burst_max !== b.hid_burst_max ||
+    Math.round(a.lcd_send_ms * 10) !== Math.round(b.lcd_send_ms * 10) ||
+    a.lcd_packet_bytes !== b.lcd_packet_bytes ||
     a.pressed_buttons.length !== b.pressed_buttons.length
   ) {
     return false;

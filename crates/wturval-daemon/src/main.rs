@@ -241,6 +241,11 @@ struct DaemonState {
     applied_hw_brightness: Option<u8>,
     applied_led_mask: Option<u8>,
     urgent_since: Option<Instant>,
+    hid_gap_avg_ms: f32,
+    hid_gap_max_ms: f32,
+    hid_burst_max: u16,
+    lcd_send_ms: f32,
+    lcd_packet_bytes: u32,
 }
 
 impl DaemonState {
@@ -267,7 +272,18 @@ impl DaemonState {
             applied_hw_brightness: None,
             applied_led_mask: None,
             urgent_since: None,
+            hid_gap_avg_ms: 0.0,
+            hid_gap_max_ms: 0.0,
+            hid_burst_max: 0,
+            lcd_send_ms: 0.0,
+            lcd_packet_bytes: 0,
         }
+    }
+
+    fn is_gui_focused(&self) -> bool {
+        self.active_process
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("wturval-gui.exe"))
     }
 
     fn speed_multiplier(&self) -> f32 {
@@ -374,6 +390,11 @@ fn sync_snapshot(
         g.idle_phase = format!("{idle_phase:?}");
         g.last_axes = state.last_axes;
         g.pressed_buttons = state.pressed_buttons.clone();
+        g.hid_gap_avg_ms = state.hid_gap_avg_ms;
+        g.hid_gap_max_ms = state.hid_gap_max_ms;
+        g.hid_burst_max = state.hid_burst_max;
+        g.lcd_send_ms = state.lcd_send_ms;
+        g.lcd_packet_bytes = state.lcd_packet_bytes;
     }
 }
 
@@ -486,19 +507,21 @@ fn handle_action(
 
 /// Drains queued HID reports after a blocking read, preserving every non-motion event
 /// (buttons) in order and keeping only the latest 6DoF motion sample so the 64-report
-/// Windows HID FIFO never builds up motion lag.
+/// Windows HID FIFO never builds up motion lag. Also returns the count of motion samples seen.
 fn drain_hid_burst<F>(
     first: HidEvent,
     max_extra: usize,
     mut read_nonblocking: F,
-) -> (Vec<HidEvent>, Option<anyhow::Error>)
+) -> (Vec<HidEvent>, usize, Option<anyhow::Error>)
 where
     F: FnMut() -> Result<Option<HidEvent>>,
 {
     let mut out = Vec::new();
     let mut latest_motion: Option<HidEvent> = None;
+    let mut motion_count = 0usize;
     let mut push = |ev: HidEvent| {
         if matches!(ev, HidEvent::Motion { .. }) {
+            motion_count += 1;
             latest_motion = Some(ev);
         } else {
             out.push(ev);
@@ -519,7 +542,7 @@ where
     if let Some(motion) = latest_motion {
         out.push(motion);
     }
-    (out, disconnect_err)
+    (out, motion_count, disconnect_err)
 }
 
 fn run_daemon_loop(
@@ -547,6 +570,9 @@ fn run_daemon_loop(
     let mut last_motion_step = Instant::now();
     let mut last_nonzero_motion = Instant::now() - Duration::from_secs(5);
     let mut last_input_activity = Instant::now() - Duration::from_secs(5);
+    let mut last_active_motion_rx: Option<Instant> = None;
+    let mut hid_gap_max_at = Instant::now();
+    let mut hid_burst_max_at = Instant::now();
     let mut last_snapshot_sync = Instant::now() - Duration::from_secs(1);
     let mut snapshot_dirty = true;
     let mut motion_snapshot_pending = false;
@@ -662,8 +688,17 @@ fn run_daemon_loop(
         if let Some(ref h) = hid {
             match h.read_event_timeout(4) {
                 Ok(Some(first_ev)) => {
-                    let (events, disconnect_err) =
+                    let (events, motion_count, disconnect_err) =
                         drain_hid_burst(first_ev, 128, || h.read_event_timeout(0));
+                    if motion_count > 0 {
+                        let count_u16 = motion_count.min(u16::MAX as usize) as u16;
+                        if count_u16 > state.hid_burst_max
+                            || hid_burst_max_at.elapsed() >= Duration::from_secs(3)
+                        {
+                            state.hid_burst_max = count_u16;
+                            hid_burst_max_at = Instant::now();
+                        }
+                    }
                     for ev in events {
                         let mut user_active = false;
                         match &ev {
@@ -685,14 +720,34 @@ fn run_daemon_loop(
                                 state.last_axes = arr;
                                 axes_bus.publish(arr, state.pressed_mask);
                                 motion_snapshot_pending = true;
+                                let t = Instant::now();
                                 if !axes.is_zero() {
                                     user_active = true;
-                                    let t = Instant::now();
+                                    if let Some(prev) = last_active_motion_rx {
+                                        let gap_ms = prev.elapsed().as_secs_f32() * 1000.0;
+                                        if gap_ms < 200.0 {
+                                            state.hid_gap_avg_ms = if state.hid_gap_avg_ms <= 0.0 {
+                                                gap_ms
+                                            } else {
+                                                state.hid_gap_avg_ms * 0.85 + gap_ms * 0.15
+                                            };
+                                            if gap_ms > state.hid_gap_max_ms
+                                                || hid_gap_max_at.elapsed() >= Duration::from_secs(3)
+                                            {
+                                                state.hid_gap_max_ms = gap_ms;
+                                                hid_gap_max_at = t;
+                                            }
+                                        }
+                                    }
+                                    last_active_motion_rx = Some(t);
                                     last_nonzero_motion = t;
                                     last_input_activity = t;
+                                } else {
+                                    last_active_motion_rx = None;
                                 }
                                 let dt = last_motion_step.elapsed().as_secs_f32();
-                                last_motion_step = Instant::now();
+                                last_motion_step = t;
+                                let gui_focused = state.is_gui_focused();
                                 let profile = state.profile_mut_and_layer().0;
                                 match profile.output_mode {
                                     OutputMode::Native3d => {
@@ -700,10 +755,6 @@ fn run_daemon_loop(
                                         send_udp_6dof(&udp, port, axes);
                                     }
                                     OutputMode::Emulate2d => {
-                                        let gui_focused = state
-                                            .active_process
-                                            .as_deref()
-                                            .is_some_and(|p| p.eq_ignore_ascii_case("wturval-gui.exe"));
                                         if !gui_focused {
                                             input.emit_2d_motion(axes, dt);
                                         }
@@ -767,8 +818,10 @@ fn run_daemon_loop(
                                 }
                             };
                             if let Some(a) = bound {
-                                handle_action(&a, &mut state, &input, hid.as_ref(), &encoder, wave_phase);
-                                snapshot_dirty = true;
+                                if !state.is_gui_focused() {
+                                    handle_action(&a, &mut state, &input, hid.as_ref(), &encoder, wave_phase);
+                                    snapshot_dirty = true;
+                                }
                             }
                         }
                     }
@@ -784,6 +837,10 @@ fn run_daemon_loop(
                         state.applied_hw_brightness = None;
                         state.applied_led_mask = None;
                         state.urgent_since = None;
+                        state.hid_gap_avg_ms = 0.0;
+                        state.hid_gap_max_ms = 0.0;
+                        state.hid_burst_max = 0;
+                        last_active_motion_rx = None;
                         axes_bus.publish([0.0; 6], 0);
                         encoder.clear_pending();
                         snapshot_dirty = true;
@@ -802,6 +859,10 @@ fn run_daemon_loop(
                     state.applied_hw_brightness = None;
                     state.applied_led_mask = None;
                     state.urgent_since = None;
+                    state.hid_gap_avg_ms = 0.0;
+                    state.hid_gap_max_ms = 0.0;
+                    state.hid_burst_max = 0;
+                    last_active_motion_rx = None;
                     axes_bus.publish([0.0; 6], 0);
                     encoder.clear_pending();
                     snapshot_dirty = true;
@@ -819,8 +880,10 @@ fn run_daemon_loop(
                     layer.bindings.get(&b).and_then(|bind| bind.long.clone())
                 };
                 if let Some(a) = bound {
-                    handle_action(&a, &mut state, &input, hid.as_ref(), &encoder, wave_phase);
-                    snapshot_dirty = true;
+                    if !state.is_gui_focused() {
+                        handle_action(&a, &mut state, &input, hid.as_ref(), &encoder, wave_phase);
+                        snapshot_dirty = true;
+                    }
                 }
             }
         }
@@ -869,7 +932,7 @@ fn run_daemon_loop(
             && matches!(state.display_override, DisplayOverride::None)
             && state.cfg.lcd.theme == LcdTheme::Admiralty
             && state.cfg.lcd.wave_fps > 0
-            && last_input_activity.elapsed() >= Duration::from_millis(850)
+            && last_input_activity.elapsed() >= Duration::from_millis(1500)
         {
             let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
             let interval = Duration::from_millis(1000 / (fps as u64));
@@ -882,9 +945,9 @@ fn run_daemon_loop(
 
         // 6. Flush encoded LCD frame sequentially on this thread (serialized with MI_01 HID)
         if hid.is_some() {
-            let allow_non_urgent = last_input_activity.elapsed() >= Duration::from_millis(850);
+            let allow_non_urgent = last_input_activity.elapsed() >= Duration::from_millis(1500);
             let allow_urgent = last_nonzero_motion.elapsed() >= Duration::from_millis(120)
-                || state.urgent_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(400));
+                || state.urgent_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(2500));
             if let Some(frame) = encoder.take_ready(allow_urgent, allow_non_urgent) {
                 if frame.urgent {
                     state.urgent_since = None;
@@ -904,11 +967,19 @@ fn run_daemon_loop(
                     }
                 }
                 if let Some(ref dev) = lcd {
-                    if let Err(e) = dev.send_packets(&frame.packets) {
-                        eprintln!("[LCD] send_packets error: {e:#}");
-                        lcd = None;
-                        last_lcd_err = Some(Instant::now());
-                        snapshot_dirty = true;
+                    let t0 = Instant::now();
+                    match dev.send_packets(&frame.packets) {
+                        Ok(sizes) => {
+                            state.lcd_send_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                            state.lcd_packet_bytes = sizes.iter().map(|&s| s as u32).sum();
+                            snapshot_dirty = true;
+                        }
+                        Err(e) => {
+                            eprintln!("[LCD] send_packets error: {e:#}");
+                            lcd = None;
+                            last_lcd_err = Some(Instant::now());
+                            snapshot_dirty = true;
+                        }
                     }
                 }
             }
@@ -1139,8 +1210,10 @@ mod tests {
             btn_short(vec![]),
             motion(0),
         ]);
-        let (events, err) = drain_hid_burst(motion(10), 128, || Ok(queue.pop_front()));
+        let (events, motion_count, err) =
+            drain_hid_burst(motion(10), 128, || Ok(queue.pop_front()));
         assert!(err.is_none());
+        assert_eq!(motion_count, 3);
         assert_eq!(
             events,
             vec![btn_short(vec![0x0D]), btn_short(vec![]), motion(0)]
@@ -1150,19 +1223,20 @@ mod tests {
     #[test]
     fn test_drain_hid_burst_caps_and_surfaces_disconnect() {
         let mut calls = 0usize;
-        let (events, err) = drain_hid_burst(motion(1), 2, || {
+        let (events, motion_count, err) = drain_hid_burst(motion(1), 2, || {
             calls += 1;
             Ok(Some(btn_short(vec![calls as u8])))
         });
         assert!(err.is_none());
         assert_eq!(calls, 2);
+        assert_eq!(motion_count, 1);
         assert_eq!(
             events,
             vec![btn_short(vec![1]), btn_short(vec![2]), motion(1)]
         );
 
         let mut step = 0usize;
-        let (events, err) = drain_hid_burst(motion(5), 10, || {
+        let (events, motion_count, err) = drain_hid_burst(motion(5), 10, || {
             step += 1;
             match step {
                 1 => Ok(Some(btn_short(vec![0x1B]))),
@@ -1171,7 +1245,23 @@ mod tests {
             }
         });
         assert!(err.is_some());
+        assert_eq!(motion_count, 1);
         assert_eq!(events, vec![btn_short(vec![0x1B]), motion(5)]);
+    }
+
+    #[test]
+    fn test_is_gui_focused_detection() {
+        let mut state = super::DaemonState::new(
+            std::path::PathBuf::from("test.toml"),
+            wturval_core::config::AppConfig::default_starter(),
+        );
+        assert!(!state.is_gui_focused());
+        state.active_process = Some("wturval-gui.exe".to_string());
+        assert!(state.is_gui_focused());
+        state.active_process = Some("WturVal-GUI.EXE".to_string());
+        assert!(state.is_gui_focused());
+        state.active_process = Some("Plasticity.exe".to_string());
+        assert!(!state.is_gui_focused());
     }
 
     #[cfg(windows)]

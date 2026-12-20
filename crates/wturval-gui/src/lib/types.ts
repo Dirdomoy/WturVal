@@ -118,6 +118,11 @@ export interface DaemonStatus {
   idle_phase: string;
   last_axes: [number, number, number, number, number, number];
   pressed_buttons: string[];
+  hid_gap_avg_ms: number;
+  hid_gap_max_ms: number;
+  hid_burst_max: number;
+  lcd_send_ms: number;
+  lcd_packet_bytes: number;
 }
 
 export interface ButtonMeta {

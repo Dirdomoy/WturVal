@@ -216,6 +216,11 @@ pub struct DaemonStatusSnapshot {
     pub idle_phase: String,
     pub last_axes: [f32; 6],
     pub pressed_buttons: Vec<String>,
+    pub hid_gap_avg_ms: f32,
+    pub hid_gap_max_ms: f32,
+    pub hid_burst_max: u16,
+    pub lcd_send_ms: f32,
+    pub lcd_packet_bytes: u32,
 }
 
 #[derive(Debug, Clone)]

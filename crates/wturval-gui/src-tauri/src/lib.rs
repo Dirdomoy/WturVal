@@ -42,6 +42,16 @@ pub struct DaemonStatus {
     pub last_axes: [f32; 6],
     #[serde(default)]
     pub pressed_buttons: Vec<String>,
+    #[serde(default)]
+    pub hid_gap_avg_ms: f32,
+    #[serde(default)]
+    pub hid_gap_max_ms: f32,
+    #[serde(default)]
+    pub hid_burst_max: u16,
+    #[serde(default)]
+    pub lcd_send_ms: f32,
+    #[serde(default)]
+    pub lcd_packet_bytes: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]

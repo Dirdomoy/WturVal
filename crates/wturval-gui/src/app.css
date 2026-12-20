@@ -712,6 +712,15 @@
   box-shadow: 0 0 0 1px #eccf68, inset 0 1px 0 rgba(255, 246, 200, 0.28);
 }
 
+.keycap:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.keycap:focus-visible {
+  outline: 2px solid rgba(78, 168, 155, 0.8);
+  outline-offset: 2px;
+}
+
 .key-dish {
   position: relative;
   border-radius: 4px;
