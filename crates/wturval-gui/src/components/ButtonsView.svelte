@@ -63,6 +63,13 @@
   const profile = $derived(store.activeProfile);
   const cfg = $derived(store.config);
   const selectedMeta = $derived(store.selectedButton);
+  const lockLedOn = $derived(
+    Boolean(
+      store.daemon?.lock_rotation ||
+        store.daemon?.lock_translation ||
+        store.daemon?.dominant_axis,
+    ),
+  );
   const activeCell = $derived(
     layer && selectedMeta && selectedMeta.function_index !== null
       ? layer.lcd_cells[selectedMeta.function_index] ?? null
@@ -348,7 +355,7 @@
           {/if}
           <span class="key-idx mono">{idx}</span>
           {#if id === 'lock'}
-            <span class="led-slit" aria-hidden="true"></span>
+            <span class={['led-slit', { active: lockLedOn }]} aria-hidden="true"></span>
           {/if}
           <span class="key-lbl">{label}</span>
           {#if sub}

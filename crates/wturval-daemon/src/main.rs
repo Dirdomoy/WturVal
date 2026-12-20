@@ -711,6 +711,7 @@ fn run_daemon_loop(
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
     let mut last_input_activity = Instant::now() - Duration::from_secs(5);
+    let mut last_os_input_tick = window::last_system_input_tick();
     let mut last_active_motion_rx: Option<Instant> = None;
     let mut hid_gap_max_at = Instant::now();
     let mut hid_burst_max_at = Instant::now();
@@ -814,9 +815,16 @@ fn run_daemon_loop(
             }
         }
 
-        // 3. Poll foreground window every 30ms; ignore transient NULL HWNDs mid-Alt-Tab.
+        // 3. Poll foreground window & OS input activity every 30ms; ignore transient NULL HWNDs mid-Alt-Tab.
         if last_window_poll.elapsed() >= Duration::from_millis(30) {
             last_window_poll = now;
+            if let Some(tick) = window::last_system_input_tick() {
+                if last_os_input_tick != Some(tick) {
+                    last_os_input_tick = Some(tick);
+                    last_input_activity = now;
+                    lcd_worker.cancel_non_urgent();
+                }
+            }
             if let Some(proc_name) = window::active_process_name() {
                 if state.active_process.as_deref() != Some(proc_name.as_str()) {
                     let switched = state.on_foreground_process(&proc_name);
@@ -1100,12 +1108,21 @@ fn run_daemon_loop(
             && state.cfg.lcd.wave_fps > 0
             && last_input_activity.elapsed() >= Duration::from_secs(3)
         {
-            let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
-            let interval = Duration::from_millis(1000 / (fps as u64));
-            if last_wave_tick.elapsed() >= interval {
-                last_wave_tick = Instant::now();
-                wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
-                lcd_worker.submit(state.build_lcd_job(wave_phase, false));
+            if let Some(tick) = window::last_system_input_tick() {
+                if last_os_input_tick != Some(tick) {
+                    last_os_input_tick = Some(tick);
+                    last_input_activity = Instant::now();
+                    lcd_worker.cancel_non_urgent();
+                }
+            }
+            if last_input_activity.elapsed() >= Duration::from_secs(3) {
+                let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
+                let interval = Duration::from_millis(1000 / (fps as u64));
+                if last_wave_tick.elapsed() >= interval {
+                    last_wave_tick = Instant::now();
+                    wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
+                    lcd_worker.submit(state.build_lcd_job(wave_phase, false));
+                }
             }
         }
 

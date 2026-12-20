@@ -42,8 +42,42 @@ pub fn active_process_name() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
+pub fn last_system_input_tick() -> Option<u32> {
+    use std::mem::size_of;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `cbSize` is initialized to `size_of::<LASTINPUTINFO>()` and `info` is valid.
+    unsafe {
+        if GetLastInputInfo(&mut info) != 0 {
+            Some(info.dwTime)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn last_system_input_tick() -> Option<u32> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn active_process_name() -> Option<String> {
     // shortcut: macOS NSWorkspace active-window watcher will be added on macOS bring-up.
     None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::last_system_input_tick;
+
+    #[test]
+    fn test_last_system_input_tick_returns_some() {
+        assert!(last_system_input_tick().is_some());
+    }
 }
