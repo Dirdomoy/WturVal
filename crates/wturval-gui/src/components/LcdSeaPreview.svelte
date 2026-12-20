@@ -12,6 +12,7 @@
     cellNumPx: number;
     speedLabel?: string;
     selectedKeyId?: string | null;
+    paused?: boolean;
     getSteerAngle?: () => number;
     onselect?: (cellIdx: number) => void;
   }
@@ -26,6 +27,7 @@
     cellNumPx,
     speedLabel = '1.0×',
     selectedKeyId = null,
+    paused = false,
     getSteerAngle,
     onselect,
   }: Props = $props();
@@ -33,9 +35,8 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let cachedImg: ImageData | null = null;
   let cachedU32: Uint32Array | null = null;
-  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setInterval> | null = null;
   let seaPhase = 0;
-  let lastSea = 0;
   let reduced = false;
 
   const BAYER = [
@@ -116,19 +117,11 @@
     ctx.putImageData(img, 0, 0);
   }
 
-  function loop(ts: number): void {
-    const fps = Math.max(0, Math.min(12, Math.round(waveFps)));
-    if (reduced || fps <= 0) {
-      rafId = null;
-      return;
+  function stopTimer(): void {
+    if (timerId !== null) {
+      clearInterval(timerId);
+      timerId = null;
     }
-    const interval = 1000 / fps;
-    if (ts - lastSea >= interval) {
-      seaPhase += 0.11 * (5 / fps);
-      renderSea();
-      lastSea = ts;
-    }
-    rafId = requestAnimationFrame(loop);
   }
 
   onMount(() => {
@@ -137,21 +130,22 @@
 
   $effect(() => {
     const fps = Math.max(0, Math.min(12, Math.round(waveFps)));
+    const isPaused = paused;
+    stopTimer();
     if (!canvasEl) return;
     renderSea();
-    if (!reduced && fps > 0) {
-      if (rafId === null) {
-        lastSea = 0;
-        rafId = requestAnimationFrame(loop);
-      }
-    } else if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
+    if (!reduced && !isPaused && fps > 0) {
+      const interval = Math.max(80, Math.round(1000 / fps));
+      timerId = setInterval(() => {
+        seaPhase += 0.11 * (5 / fps);
+        renderSea();
+      }, interval);
     }
+    return () => stopTimer();
   });
 
   onDestroy(() => {
-    if (rafId !== null) cancelAnimationFrame(rafId);
+    stopTimer();
   });
 </script>
 

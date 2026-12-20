@@ -171,13 +171,21 @@
     deckScale = Math.max(0.62, Math.min(1.48, Math.min((w - 12) / 680, (h - 16) / 668) * 0.94));
   }
 
+  $effect(() => {
+    if (store.guiActive) {
+      kickPhysics();
+    }
+  });
+
   onMount(() => {
     unsubAxes = store.onAxes((a) => {
       if (!dragging) {
         targetDx = a[0] * 14;
         targetDy = a[1] * 14; // +Ty pulls back toward user (+Y in SVG)
         targetAngle = a[5] * 36;
-        kickPhysics();
+        if (store.shouldAnimateAxes()) {
+          kickPhysics();
+        }
       }
     });
     if (stageEl) {
@@ -354,6 +362,7 @@
               cellNumPx={cfg.lcd.cell_num_px ?? 13}
               speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
               selectedKeyId={selectedMeta?.id ?? null}
+              paused={!store.guiActive}
               getSteerAngle={() => wheelAngleVal}
               onselect={(cellIdx) => (store.selectedButtonId = `key${cellIdx + 1}`)}
             />

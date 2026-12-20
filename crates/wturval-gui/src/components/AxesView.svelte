@@ -58,12 +58,19 @@
     }
   }
 
+  $effect(() => {
+    if (store.guiActive && rafId === null) {
+      lastTs = null;
+      rafId = requestAnimationFrame(stepDot);
+    }
+  });
+
   onMount(() => {
     unsubAxes = store.onAxes((a) => {
       const t = Math.hypot(a[0], a[1], a[2]);
       const r = Math.hypot(a[3], a[4], a[5]);
       targetMag = Math.min(1, Math.max(t, r));
-      if (rafId === null) {
+      if (store.shouldAnimateAxes() && rafId === null) {
         lastTs = null;
         rafId = requestAnimationFrame(stepDot);
       }

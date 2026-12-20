@@ -7,7 +7,71 @@
   height: 100%;
   background: radial-gradient(ellipse at 44% 58%, rgba(236, 207, 104, 0.055) 0%, transparent 58%), #140d09;
   color: var(--parchment);
+  border: 1px solid rgba(130, 88, 62, 0.48);
   overflow: hidden;
+}
+
+.app-shell.is-maximized {
+  border-color: transparent;
+}
+
+.app-shell.is-bg-paused .sail-cw,
+.app-shell.is-bg-paused .sail-ccw,
+.app-shell.is-bg-paused .sail-rays,
+.app-shell.is-bg-paused .sail-rose-east {
+  animation-play-state: paused;
+}
+
+/* Custom Admiralty v7 frameless titlebar */
+.titlebar {
+  height: 42px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, rgba(33, 21, 14, 0.97) 0%, rgba(20, 13, 9, 0.95) 100%);
+  border-bottom: 1px solid rgba(236, 207, 104, 0.26);
+  box-shadow: inset 0 1px 0 rgba(254, 188, 144, 0.14);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.titlebar-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(130, 88, 62, 0.45);
+  flex-shrink: 0;
+}
+
+.win-btn {
+  width: 34px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(243, 227, 204, 0.8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.win-btn:hover {
+  background: rgba(63, 43, 29, 0.72);
+  border-color: rgba(236, 207, 104, 0.3);
+  color: var(--brass);
+}
+
+.win-btn:active {
+  background: rgba(63, 43, 29, 0.92);
+}
+
+.win-btn-close:hover {
+  background: #932b35;
+  border-color: rgba(254, 188, 144, 0.4);
+  color: #fff2e8;
+}
+
+.win-btn-close:active {
+  background: #731f27;
 }
 
 .bg-arcs {
@@ -635,6 +699,7 @@
 .keycap.pressed {
   transform: translateY(2.5px);
   box-shadow: 0 0 0 #070403;
+  transition: transform 30ms ease-out, box-shadow 30ms ease-out;
 }
 
 .keycap.pressed .key-dish {

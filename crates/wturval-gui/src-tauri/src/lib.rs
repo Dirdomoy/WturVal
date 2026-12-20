@@ -421,13 +421,20 @@ async fn start_daemon() -> Result<String, String> {
         })?;
         let mut cmd = std::process::Command::new(&exe);
         #[cfg(windows)]
-        {
+        let spawned = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        cmd.spawn()
-            .map_err(|e| format!("Не удалось запустить {}: {e}", exe.display()))?;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+            cmd.spawn().or_else(|_| {
+                let mut fallback = std::process::Command::new(&exe);
+                fallback.creation_flags(CREATE_NO_WINDOW);
+                fallback.spawn()
+            })
+        };
+        #[cfg(not(windows))]
+        let spawned = cmd.spawn();
+        spawned.map_err(|e| format!("Не удалось запустить {}: {e}", exe.display()))?;
 
         for _ in 0..8 {
             std::thread::sleep(Duration::from_millis(150));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onDestroy, onMount } from 'svelte';
   import AxesView from './components/AxesView.svelte';
   import BrassToggle from './components/BrassToggle.svelte';
@@ -29,18 +30,72 @@
     };
   });
 
+  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   let addingProfile = $state(false);
   let newProfileName = $state('');
+  let isMaximized = $state(false);
+  let alive = true;
+  let unlistenResize: (() => void) | null = null;
 
   const silentPwmOn = $derived(store.config ? !store.config.lcd.use_hw_pwm : true);
 
   onMount(() => {
     void store.init();
+    if (isTauri) {
+      const win = getCurrentWindow();
+      void win
+        .isMaximized()
+        .then((m) => {
+          if (alive) isMaximized = m;
+        })
+        .catch(() => {});
+      void win
+        .onResized(async () => {
+          const m = await win.isMaximized().catch(() => false);
+          if (alive) isMaximized = m;
+        })
+        .then((unlisten) => {
+          if (alive) {
+            unlistenResize = unlisten;
+          } else {
+            unlisten();
+          }
+        })
+        .catch(() => {});
+    }
   });
 
   onDestroy(() => {
+    alive = false;
+    unlistenResize?.();
+    unlistenResize = null;
     store.destroy();
   });
+
+  function onHeaderMouseDown(e: MouseEvent): void {
+    if (!isTauri || e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest('button, a, input, select, [data-no-drag]')) {
+      return;
+    }
+    const win = getCurrentWindow();
+    if (e.detail === 2) {
+      void win.toggleMaximize();
+    } else {
+      void win.startDragging();
+    }
+  }
+
+  function minimizeWindow(): void {
+    if (isTauri) void getCurrentWindow().minimize();
+  }
+
+  function toggleMaximizeWindow(): void {
+    if (isTauri) void getCurrentWindow().toggleMaximize();
+  }
+
+  function closeWindow(): void {
+    if (isTauri) void getCurrentWindow().close();
+  }
 
   function confirmAddProfile(): void {
     const clean = newProfileName.trim();
@@ -61,7 +116,7 @@
   }
 </script>
 
-<div class="app-shell flex flex-col">
+<div class={['app-shell flex flex-col', { 'is-maximized': isMaximized, 'is-bg-paused': !store.guiActive }]}>
   <!-- Slowly rotating portolan arcs & astrolabe degree ring -->
   <svg viewBox="0 0 1200 720" class="bg-arcs" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
     <g class="sail-rays" stroke="#82583e" stroke-width="0.7" fill="none" opacity="0.6">
@@ -89,20 +144,37 @@
     </g>
   </svg>
 
-  <!-- Header -->
-  <header class="relative z-10 px-5 py-2.5 border-b border-[rgba(236,207,104,0.25)] flex flex-wrap items-center justify-between gap-3">
-    <div class="flex flex-wrap items-baseline gap-3">
-      <span class="serif text-[21px] font-bold tracking-[0.14em] text-[#febc90]">WTURVAL</span>
-      <span class="text-[12px] text-[rgba(236,207,104,0.8)]">
+  <!-- Custom Admiralty v7 titlebar -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <header
+    class="titlebar relative z-20 px-3.5 flex items-center justify-between gap-3"
+    data-tauri-drag-region
+    onmousedown={onHeaderMouseDown}
+  >
+    <div class="flex items-center gap-2.5 min-w-0 pointer-events-none select-none">
+      <svg viewBox="0 0 24 24" class="w-5 h-5 shrink-0" fill="none" aria-hidden="true">
+        <g stroke="#82583e" stroke-width="1.6" stroke-linecap="round">
+          <line x1="12" y1="2.2" x2="12" y2="21.8" />
+          <line x1="2.2" y1="12" x2="21.8" y2="12" />
+          <line x1="5.1" y1="5.1" x2="18.9" y2="18.9" />
+          <line x1="18.9" y1="5.1" x2="5.1" y2="18.9" />
+        </g>
+        <circle cx="12" cy="12" r="6.6" stroke="#eccf68" stroke-width="1.8" fill="none" />
+        <circle cx="12" cy="12" r="2.6" fill="#140d09" stroke="#eccf68" stroke-width="1.4" />
+        <circle cx="12" cy="2.5" r="1.45" fill="#932b35" stroke="#eccf68" stroke-width="0.6" />
+      </svg>
+      <span class="serif text-[19px] font-bold tracking-[0.14em] text-[#febc90] leading-none">WTURVAL</span>
+      <span class="text-[rgba(236,207,104,0.42)] leading-none" aria-hidden="true">·</span>
+      <span class="text-[12px] text-[rgba(236,207,104,0.8)] truncate leading-none">
         SpaceMouse Enterprise · Морской эстамп v7
       </span>
     </div>
 
-    <div class="flex items-center gap-2.5">
+    <div class="flex items-center gap-2 shrink-0" data-no-drag>
       {#if !store.daemon}
         <button
           type="button"
-          class="btn-primary py-1 px-3 text-[12px]"
+          class="btn-primary py-1 px-2.5 text-[11.5px]"
           disabled={store.daemonBusy}
           onclick={() => store.launchDaemon()}
         >
@@ -124,6 +196,52 @@
         ></span>
         {store.daemon?.hid_connected ? 'HID · 38413' : store.daemon ? 'IPC · 38413' : 'Оффлайн'}
       </span>
+
+      {#if isTauri}
+        <span class="titlebar-sep" aria-hidden="true"></span>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="win-btn"
+            aria-label="Свернуть окно"
+            title="Свернуть"
+            onclick={minimizeWindow}
+          >
+            <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 6h8" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="win-btn"
+            aria-label={isMaximized ? 'Восстановить окно' : 'Развернуть окно'}
+            title={isMaximized ? 'Восстановить' : 'Развернуть'}
+            onclick={toggleMaximizeWindow}
+          >
+            {#if isMaximized}
+              <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="6.2" height="6.2" rx="1" />
+                <path d="M4.2 4V2.8a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H8.2" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" />
+              </svg>
+            {/if}
+          </button>
+          <button
+            type="button"
+            class="win-btn win-btn-close"
+            aria-label="Закрыть окно"
+            title="Закрыть"
+            onclick={closeWindow}
+          >
+            <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
+            </svg>
+          </button>
+        </div>
+      {/if}
     </div>
   </header>
 

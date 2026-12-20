@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   daemonControl,
   getDaemonStatus,
@@ -59,6 +60,8 @@ export function normalizeLayerCells(layer: LayerConfig): void {
   }
 }
 
+const MIN_PRESS_FLASH_MS = 130;
+
 export class AppStore {
   config = $state<AppConfig | null>(null);
   snapshot = $state<string>('');
@@ -79,6 +82,10 @@ export class AppStore {
   toast = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   loadError = $state<string | null>(null);
 
+  windowFocused = $state<boolean>(true);
+  docHidden = $state<boolean>(false);
+  guiActive = $derived(!this.docHidden && this.windowFocused);
+
   // Non-reactive high-frequency 6DoF telemetry channel (direct binary WebSocket)
   wsConnected = $state<boolean>(false);
   livePressedMask = $state<number>(0);
@@ -87,6 +94,55 @@ export class AppStore {
   private axesWs: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWsAxesMs = 0;
+  private rawHeldMask = 0;
+  private pressHoldUntil = new Float64Array(32);
+  private pressExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private unlistenFocus: (() => void) | null = null;
+  private onWinFocus = (): void => {
+    this.windowFocused = true;
+  };
+  private onWinBlur = (): void => {
+    this.windowFocused = false;
+  };
+  private onVisChange = (): void => {
+    this.docHidden = document.hidden;
+  };
+
+  shouldAnimateAxes(): boolean {
+    if (this.docHidden) return false;
+    if (!this.windowFocused && this.daemon !== null && this.daemon.profile_name !== 'Desktop') {
+      return false;
+    }
+    return true;
+  }
+
+  private syncDisplayedMask(now: number): void {
+    let displayed = this.rawHeldMask >>> 0;
+    let soonest = Infinity;
+    for (let i = 0; i < 32; i++) {
+      const until = this.pressHoldUntil[i];
+      if (until > now) {
+        displayed = (displayed | (1 << i)) >>> 0;
+        if (until < soonest) soonest = until;
+      } else if (until > 0) {
+        this.pressHoldUntil[i] = 0;
+      }
+    }
+    if (displayed !== this.livePressedMask) {
+      this.livePressedMask = displayed;
+    }
+    if (this.pressExpiryTimer) {
+      clearTimeout(this.pressExpiryTimer);
+      this.pressExpiryTimer = null;
+    }
+    if (soonest < Infinity && !this.stopped) {
+      const wait = Math.max(8, Math.ceil(soonest - now) + 2);
+      this.pressExpiryTimer = setTimeout(() => {
+        this.pressExpiryTimer = null;
+        this.syncDisplayedMask(performance.now());
+      }, wait);
+    }
+  }
 
   pressedButtonIds = $derived.by<string[]>(() => {
     if (this.wsConnected) {
@@ -174,12 +230,36 @@ export class AppStore {
         this.selectedButtonId = catalog[0].id;
       }
       this.schedulePreview(0);
+      this.attachWindowListeners();
       this.connectAxesWs();
       this.startPolling();
     } catch (e) {
       this.loadError = e instanceof Error ? e.message : String(e);
     } finally {
       this.loading = false;
+    }
+  }
+
+  private attachWindowListeners(): void {
+    if (typeof window === 'undefined') return;
+    this.docHidden = document.hidden;
+    this.windowFocused = document.hasFocus();
+    window.addEventListener('focus', this.onWinFocus);
+    window.addEventListener('blur', this.onWinBlur);
+    document.addEventListener('visibilitychange', this.onVisChange);
+    if ('__TAURI_INTERNALS__' in window) {
+      void getCurrentWindow()
+        .onFocusChanged(({ payload }) => {
+          this.windowFocused = payload;
+        })
+        .then((unlisten) => {
+          if (this.stopped) {
+            unlisten();
+          } else {
+            this.unlistenFocus = unlisten;
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -197,13 +277,28 @@ export class AppStore {
       };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 24) {
-          this.lastWsAxesMs = performance.now();
+          const now = performance.now();
+          this.lastWsAxesMs = now;
           this.pushAxes(new Float32Array(ev.data, 0, 6));
           if (ev.data.byteLength >= 28) {
-            const mask = new DataView(ev.data).getUint32(24, true);
-            if (mask !== this.livePressedMask) {
-              this.livePressedMask = mask;
+            const view = new DataView(ev.data);
+            const currentMask = view.getUint32(24, true) >>> 0;
+            const latchedMask =
+              ev.data.byteLength >= 32 ? view.getUint32(28, true) >>> 0 : currentMask;
+            const anyMask = (latchedMask | currentMask) >>> 0;
+            const pulseMask = (latchedMask & ~currentMask) >>> 0;
+            for (let i = 0; i < 32; i++) {
+              const bit = 1 << i;
+              const isNew = (anyMask & bit) !== 0 && ((this.rawHeldMask & bit) === 0 || (pulseMask & bit) !== 0);
+              if (isNew) {
+                const target = now + MIN_PRESS_FLASH_MS;
+                if (target > this.pressHoldUntil[i]) {
+                  this.pressHoldUntil[i] = target;
+                }
+              }
             }
+            this.rawHeldMask = currentMask;
+            this.syncDisplayedMask(now);
           }
         }
       };
@@ -213,6 +308,12 @@ export class AppStore {
       ws.onclose = () => {
         if (this.axesWs === ws) this.axesWs = null;
         this.wsConnected = false;
+        this.rawHeldMask = 0;
+        this.pressHoldUntil.fill(0);
+        if (this.pressExpiryTimer) {
+          clearTimeout(this.pressExpiryTimer);
+          this.pressExpiryTimer = null;
+        }
         this.livePressedMask = 0;
         if (!this.stopped) {
           this.wsReconnectTimer = setTimeout(() => this.connectAxesWs(), 1000);
@@ -228,6 +329,17 @@ export class AppStore {
 
   destroy(): void {
     this.stopped = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', this.onWinFocus);
+      window.removeEventListener('blur', this.onWinBlur);
+      document.removeEventListener('visibilitychange', this.onVisChange);
+    }
+    this.unlistenFocus?.();
+    this.unlistenFocus = null;
+    if (this.pressExpiryTimer) {
+      clearTimeout(this.pressExpiryTimer);
+      this.pressExpiryTimer = null;
+    }
     if (this.wsReconnectTimer) {
       clearTimeout(this.wsReconnectTimer);
       this.wsReconnectTimer = null;
@@ -264,9 +376,11 @@ export class AppStore {
       }
       const delay = next === null
         ? 1500
-        : this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes'
-          ? 250
-          : 500;
+        : this.docHidden
+          ? 2500
+          : !this.windowFocused
+            ? 1200
+            : 400;
       this.pollTimer = setTimeout(tick, delay);
     };
     void tick();

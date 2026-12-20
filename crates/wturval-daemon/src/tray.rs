@@ -20,15 +20,23 @@ fn build_tray_icon_rgba() -> Icon {
             let dy = (y as f32) - 7.5;
             let r = (dx * dx + dy * dy).sqrt();
             let idx = (y * size + x) * 4;
-            if (4.2..=6.8).contains(&r) {
-                rgba[idx] = 56;
-                rgba[idx + 1] = 189;
-                rgba[idx + 2] = 248;
+            if y <= 2 && (7..=8).contains(&x) {
+                // Crimson King Spoke pip (#932B35)
+                rgba[idx] = 147;
+                rgba[idx + 1] = 43;
+                rgba[idx + 2] = 53;
+                rgba[idx + 3] = 255;
+            } else if (4.2..=6.8).contains(&r) {
+                // Admiralty brass ring (#ECCF68)
+                rgba[idx] = 236;
+                rgba[idx + 1] = 207;
+                rgba[idx + 2] = 104;
                 rgba[idx + 3] = 255;
             } else if r < 4.2 {
-                rgba[idx] = 17;
-                rgba[idx + 1] = 24;
-                rgba[idx + 2] = 39;
+                // Dark oak center (#140D09)
+                rgba[idx] = 20;
+                rgba[idx + 1] = 13;
+                rgba[idx + 2] = 9;
                 rgba[idx + 3] = 255;
             }
         }

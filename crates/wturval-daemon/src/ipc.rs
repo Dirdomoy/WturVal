@@ -9,50 +9,87 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use wturval_core::lcd_render::WidgetLine;
 
-type AxesState = (Mutex<(u64, [f32; 6], u32)>, Condvar);
+#[derive(Clone, Copy)]
+struct AxesShared {
+    seq: u64,
+    axes: [f32; 6],
+    current_mask: u32,
+    press_gen: [u8; 32],
+}
+
+impl Default for AxesShared {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            axes: [0.0; 6],
+            current_mask: 0,
+            press_gen: [0; 32],
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AxesBroadcaster {
-    inner: Arc<AxesState>,
+    inner: Arc<(Mutex<AxesShared>, Condvar)>,
 }
 
 impl AxesBroadcaster {
     pub fn new() -> Self {
         Self {
-            inner: Arc::new((Mutex::new((0, [0.0; 6], 0)), Condvar::new())),
+            inner: Arc::new((Mutex::new(AxesShared::default()), Condvar::new())),
         }
     }
 
     pub fn publish(&self, axes: [f32; 6], buttons_mask: u32) {
         let (lock, cv) = &*self.inner;
         if let Ok(mut g) = lock.lock() {
-            g.0 = g.0.wrapping_add(1);
-            g.1 = axes;
-            g.2 = buttons_mask;
+            let newly_pressed = buttons_mask & !g.current_mask;
+            if axes == g.axes && buttons_mask == g.current_mask && newly_pressed == 0 {
+                return;
+            }
+            for (bit, gen) in g.press_gen.iter_mut().enumerate() {
+                if ((newly_pressed >> bit) & 1) != 0 {
+                    *gen = gen.wrapping_add(1);
+                }
+            }
+            g.seq = g.seq.wrapping_add(1);
+            g.axes = axes;
+            g.current_mask = buttons_mask;
             cv.notify_all();
         }
     }
 
-    pub fn current(&self) -> (u64, [f32; 6], u32) {
+    pub fn current(&self) -> (u64, [f32; 6], u32, [u8; 32]) {
         self.inner
             .0
             .lock()
-            .map(|g| *g)
-            .unwrap_or((0, [0.0; 6], 0))
+            .map(|g| (g.seq, g.axes, g.current_mask, g.press_gen))
+            .unwrap_or((0, [0.0; 6], 0, [0; 32]))
     }
 
-    pub fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, [f32; 6], u32)> {
+    pub fn wait_next(
+        &self,
+        last_seq: u64,
+        seen_gen: &mut [u8; 32],
+        timeout: Duration,
+    ) -> Option<(u64, [f32; 6], u32, u32)> {
         let (lock, cv) = &*self.inner;
-        let guard = lock.lock().ok()?;
-        if guard.0 != last_seq {
-            return Some(*guard);
+        let mut guard = lock.lock().ok()?;
+        if guard.seq == last_seq {
+            let (g, _) = cv.wait_timeout(guard, timeout).ok()?;
+            guard = g;
         }
-        let (guard, _) = cv.wait_timeout(guard, timeout).ok()?;
-        if guard.0 != last_seq {
-            Some(*guard)
-        } else {
-            None
+        if guard.seq == last_seq {
+            return None;
         }
+        let mut latched = guard.current_mask;
+        for (bit, seen) in seen_gen.iter_mut().enumerate() {
+            if guard.press_gen[bit] != *seen {
+                latched |= 1u32 << bit;
+                *seen = guard.press_gen[bit];
+            }
+        }
+        Some((guard.seq, guard.axes, guard.current_mask, latched))
     }
 }
 
@@ -150,15 +187,16 @@ fn ws_accept_key(client_key: &str) -> String {
     base64_encode(&sha1_digest(input.as_bytes()))
 }
 
-fn encode_ws_axes_frame(axes: [f32; 6], buttons_mask: u32) -> [u8; 30] {
-    let mut frame = [0u8; 30];
+fn encode_ws_axes_frame(axes: [f32; 6], current_mask: u32, latched_mask: u32) -> [u8; 34] {
+    let mut frame = [0u8; 34];
     frame[0] = 0x82; // FIN = 1, opcode = binary
-    frame[1] = 28;   // unmasked server->client: 6 * f32 LE + u32 button mask LE
+    frame[1] = 32;   // unmasked server->client: 6 * f32 LE + current_mask u32 LE + latched_mask u32 LE
     for (i, val) in axes.into_iter().enumerate() {
         let off = 2 + i * 4;
         frame[off..off + 4].copy_from_slice(&val.to_le_bytes());
     }
-    frame[26..30].copy_from_slice(&buttons_mask.to_le_bytes());
+    frame[26..30].copy_from_slice(&current_mask.to_le_bytes());
+    frame[30..34].copy_from_slice(&latched_mask.to_le_bytes());
     frame
 }
 
@@ -328,20 +366,20 @@ fn handle_client(
             let bus = axes_bus.clone();
             let stop = Arc::clone(shutdown);
             thread::spawn(move || {
-                let (mut last_seq, init_axes, init_mask) = bus.current();
+                let (mut last_seq, init_axes, init_mask, mut seen_gen) = bus.current();
                 if stream
-                    .write_all(&encode_ws_axes_frame(init_axes, init_mask))
+                    .write_all(&encode_ws_axes_frame(init_axes, init_mask, init_mask))
                     .is_err()
                 {
                     return;
                 }
                 while !stop.load(Ordering::Relaxed) {
-                    if let Some((seq, axes, mask)) =
-                        bus.wait_next(last_seq, Duration::from_millis(250))
+                    if let Some((seq, axes, current_mask, latched_mask)) =
+                        bus.wait_next(last_seq, &mut seen_gen, Duration::from_millis(250))
                     {
                         last_seq = seq;
                         if stream
-                            .write_all(&encode_ws_axes_frame(axes, mask))
+                            .write_all(&encode_ws_axes_frame(axes, current_mask, latched_mask))
                             .is_err()
                         {
                             break;
@@ -430,17 +468,46 @@ mod tests {
     #[test]
     fn test_encode_ws_axes_frame() {
         let axes = [0.25f32, -0.5, 0.75, -1.0, 0.0, 0.125];
-        let mask = 0x4008_0001u32;
-        let frame = encode_ws_axes_frame(axes, mask);
-        assert_eq!(frame.len(), 30);
+        let current_mask = 0x4008_0001u32;
+        let latched_mask = 0x4208_0001u32;
+        let frame = encode_ws_axes_frame(axes, current_mask, latched_mask);
+        assert_eq!(frame.len(), 34);
         assert_eq!(frame[0], 0x82);
-        assert_eq!(frame[1], 28);
+        assert_eq!(frame[1], 32);
         for (i, expected) in axes.into_iter().enumerate() {
             let off = 2 + i * 4;
             let got = f32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]]);
             assert_eq!(got, expected);
         }
-        let got_mask = u32::from_le_bytes([frame[26], frame[27], frame[28], frame[29]]);
-        assert_eq!(got_mask, mask);
+        let got_cur = u32::from_le_bytes([frame[26], frame[27], frame[28], frame[29]]);
+        let got_latched = u32::from_le_bytes([frame[30], frame[31], frame[32], frame[33]]);
+        assert_eq!(got_cur, current_mask);
+        assert_eq!(got_latched, latched_mask);
+    }
+
+    #[test]
+    fn test_axes_broadcaster_latches_sub_millisecond_tap() {
+        let bus = AxesBroadcaster::new();
+        let (seq0, _, _, mut seen_gen) = bus.current();
+        let top_bit = 1u32 << 25;
+
+        // Press and immediate release before reader wakes up (typical 0x1C burst on view keys).
+        bus.publish([0.0; 6], top_bit);
+        bus.publish([0.0; 6], 0);
+
+        let (seq1, _, cur1, latched1) = bus
+            .wait_next(seq0, &mut seen_gen, Duration::from_millis(20))
+            .expect("reader should wake with latched tap");
+        assert_eq!(cur1, 0);
+        assert_eq!(latched1, top_bit);
+
+        // Subsequent motion with no new press must not re-latch the previous tap.
+        bus.publish([0.5, 0.0, 0.0, 0.0, 0.0, 0.0], 0);
+        let (_, axes2, cur2, latched2) = bus
+            .wait_next(seq1, &mut seen_gen, Duration::from_millis(20))
+            .expect("reader should receive motion update");
+        assert_eq!(axes2[0], 0.5);
+        assert_eq!(cur2, 0);
+        assert_eq!(latched2, 0);
     }
 }

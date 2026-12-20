@@ -50,10 +50,17 @@
     }
   }
 
+  $effect(() => {
+    if (store.guiActive && rafId === null) {
+      lastTs = null;
+      rafId = requestAnimationFrame(stepBars);
+    }
+  });
+
   onMount(() => {
     unsubAxes = store.onAxes((a) => {
       targetAxes = [a[0], a[1], a[2], a[3], a[4], a[5]];
-      if (rafId === null) {
+      if (store.shouldAnimateAxes() && rafId === null) {
         lastTs = null;
         rafId = requestAnimationFrame(stepBars);
       }
