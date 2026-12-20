@@ -1,9 +1,57 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
 
   const AXES = ['Tx', 'Ty', 'Tz', 'Rx', 'Ry', 'Rz'];
   const d = $derived(store.daemon);
+
+  let barEls = $state<(HTMLDivElement | null)[]>([null, null, null, null, null, null]);
+  let valEls = $state<(HTMLSpanElement | null)[]>([null, null, null, null, null, null]);
+  const displayAxes = [0, 0, 0, 0, 0, 0];
+  let targetAxes = [0, 0, 0, 0, 0, 0];
+  let rafId: number | null = null;
+
+  function stepBars(): void {
+    let moving = false;
+    for (let i = 0; i < 6; i++) {
+      const diff = targetAxes[i] - displayAxes[i];
+      if (Math.abs(diff) >= 0.002) {
+        displayAxes[i] += diff * 0.34;
+        moving = true;
+      } else {
+        displayAxes[i] = targetAxes[i];
+      }
+      const val = displayAxes[i];
+      const pct = Math.min(50, Math.abs(val) * 50);
+      const bar = barEls[i];
+      if (bar) {
+        bar.style.left = val >= 0 ? '50%' : `${(50 - pct).toFixed(2)}%`;
+        bar.style.width = `${pct.toFixed(2)}%`;
+      }
+      const label = valEls[i];
+      if (label) {
+        label.textContent = val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2);
+      }
+    }
+    if (moving) {
+      rafId = requestAnimationFrame(stepBars);
+    } else {
+      rafId = null;
+    }
+  }
+
+  $effect(() => {
+    const a = store.daemon?.last_axes;
+    targetAxes = a ? [a[0], a[1], a[2], a[3], a[4], a[5]] : [0, 0, 0, 0, 0, 0];
+    if (rafId === null) {
+      rafId = requestAnimationFrame(stepBars);
+    }
+  });
+
+  onDestroy(() => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+  });
 </script>
 
 <div class="space-y-4 overflow-y-auto h-full pr-1">
@@ -109,21 +157,20 @@
   <section class="panel p-4 space-y-2.5">
     <div class="section-head">Отклонение осей 6DoF</div>
     {#each AXES as axis, idx}
-      {@const val = d?.last_axes[idx] ?? 0}
-      {@const pct = Math.min(50, Math.abs(val) * 50)}
       <div class="grid grid-cols-[44px_1fr_64px] items-center gap-3">
         <span class="mono text-[12px] font-bold text-[#eccf68]">{axis}</span>
         <div class="relative h-3.5 rounded-full bg-[#0c0704] border border-[rgba(130,88,62,0.42)] overflow-hidden">
           <div class="absolute inset-y-0 left-1/2 w-px bg-[rgba(236,207,104,0.45)]"></div>
           <div
-            class="absolute inset-y-0 rounded-full transition-[width,left] duration-75"
-            style:left={val >= 0 ? '50%' : `${50 - pct}%`}
-            style:width={`${pct}%`}
+            bind:this={barEls[idx]}
+            class="absolute inset-y-0 rounded-full"
+            style:left="50%"
+            style:width="0%"
             style:background={idx < 3 ? '#eccf68' : '#4ea89b'}
           ></div>
         </div>
-        <span class="text-right mono text-[12px] text-[var(--text-secondary)]">
-          {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
+        <span bind:this={valEls[idx]} class="text-right mono text-[12px] text-[var(--text-secondary)]">
+          +0.00
         </span>
       </div>
     {/each}

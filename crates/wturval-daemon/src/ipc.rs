@@ -69,7 +69,7 @@ pub fn spawn_ipc_server(
                     handle_client(stream, &snapshot, &tx);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(2));
                 }
                 Err(_) => {
                     thread::sleep(Duration::from_millis(100));
@@ -146,6 +146,7 @@ fn handle_client(
     snapshot: &Arc<Mutex<DaemonStatusSnapshot>>,
     tx: &Sender<IpcCommand>,
 ) {
+    let _ = stream.set_nodelay(true);
     let Some((method, path, body)) = read_http_request(&mut stream) else {
         return;
     };
@@ -153,7 +154,7 @@ fn handle_client(
     match (method.as_str(), path.as_str()) {
         ("GET", "/status") => {
             let json = match snapshot.lock() {
-                Ok(guard) => serde_json::to_string_pretty(&*guard).unwrap_or_else(|_| "{}".into()),
+                Ok(guard) => serde_json::to_string(&*guard).unwrap_or_else(|_| "{}".into()),
                 Err(_) => "{}".into(),
             };
             write_json_response(&mut stream, "200 OK", &json);

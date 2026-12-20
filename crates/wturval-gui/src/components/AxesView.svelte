@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
   import type { OutputMode } from '../lib/types';
@@ -21,6 +22,47 @@
     const t = Math.hypot(a[0], a[1], a[2]);
     const r = Math.hypot(a[3], a[4], a[5]);
     return Math.min(1, Math.max(t, r));
+  });
+
+  let dotEl = $state<SVGCircleElement | null>(null);
+  let magTextEl = $state<HTMLSpanElement | null>(null);
+  let displayMag = 0;
+  let targetMag = 0;
+  let rafId: number | null = null;
+
+  function stepDot(): void {
+    displayMag += (targetMag - displayMag) * 0.32;
+    if (Math.abs(targetMag - displayMag) < 0.002) {
+      displayMag = targetMag;
+    }
+    if (magTextEl) {
+      magTextEl.textContent = `Вход: ${Math.round(displayMag * 100)}%`;
+    }
+    if (dotEl) {
+      if (displayMag > 0.005) {
+        dotEl.setAttribute('opacity', '1');
+        dotEl.setAttribute('cx', (24 + displayMag * 232).toFixed(2));
+        dotEl.setAttribute('cy', (142 - evalCurve(displayMag) * 128).toFixed(2));
+      } else {
+        dotEl.setAttribute('opacity', '0');
+      }
+    }
+    if (Math.abs(targetMag - displayMag) >= 0.002) {
+      rafId = requestAnimationFrame(stepDot);
+    } else {
+      rafId = null;
+    }
+  }
+
+  $effect(() => {
+    targetMag = liveMag;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(stepDot);
+    }
+  });
+
+  onDestroy(() => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
   });
 
   function evalCurve(x: number): number {
@@ -156,8 +198,8 @@
       <section class="panel p-4 flex flex-col gap-2">
         <div class="flex items-center justify-between">
           <h3 class="serif text-[16px] font-bold text-[#eccf68]">Кривая отклика</h3>
-          <span class="mono text-[11px] text-[#9be4d9]">
-            Вход: {Math.round(liveMag * 100)}%
+          <span bind:this={magTextEl} class="mono text-[11px] text-[#9be4d9]">
+            Вход: 0%
           </span>
         </div>
         <div class="panel-inset p-1 flex items-center justify-center">
@@ -166,16 +208,16 @@
             <rect x="24" y="14" width={dzWidthPx} height="128" fill="rgba(147, 43, 53, 0.24)" />
             <line x1="24" y1="142" x2="256" y2="14" stroke="rgba(254, 188, 144, 0.28)" stroke-dasharray="3 3" stroke-width="1" />
             <path d={curvePath} fill="none" stroke="#eccf68" stroke-width="2.2" stroke-linecap="round" />
-            {#if liveMag > 0.005}
-              <circle
-                cx={24 + liveMag * 232}
-                cy={142 - evalCurve(liveMag) * 128}
-                r="4.5"
-                fill="#4ea89b"
-                stroke="#0c0704"
-                stroke-width="1.2"
-              />
-            {/if}
+            <circle
+              bind:this={dotEl}
+              cx="24"
+              cy="142"
+              r="4.5"
+              fill="#4ea89b"
+              stroke="#0c0704"
+              stroke-width="1.2"
+              opacity="0"
+            />
             <text x="24" y="153" fill="#988068" font-size="9">0</text>
             <text x="256" y="153" text-anchor="end" fill="#988068" font-size="9">100%</text>
           </svg>

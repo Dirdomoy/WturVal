@@ -115,6 +115,7 @@ fn http_local_request(method: &str, path: &str, body: Option<&str>, timeout_ms: 
     let addr: SocketAddr = DAEMON_IPC_ADDR.parse().ok()?;
     let timeout = Duration::from_millis(timeout_ms);
     let mut stream = TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
 

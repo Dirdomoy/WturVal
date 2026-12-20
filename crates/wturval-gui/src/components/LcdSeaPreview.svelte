@@ -12,7 +12,7 @@
     cellNumPx: number;
     speedLabel?: string;
     selectedKeyId?: string | null;
-    steerAngle?: number;
+    getSteerAngle?: () => number;
     onselect?: (cellIdx: number) => void;
   }
 
@@ -26,7 +26,7 @@
     cellNumPx,
     speedLabel = '1.0×',
     selectedKeyId = null,
-    steerAngle = 0,
+    getSteerAngle,
     onselect,
   }: Props = $props();
 
@@ -79,8 +79,9 @@
       { baseY: H * 0.65, amp: H * 0.095, freq: 0.088, speed: 1.02, phaseOff: 4.3, crest: [212, 182, 96], body: [76, 51, 34], fade: H * 0.22 },
     ];
     const maxY = Math.floor(H * 0.88);
+    const angle = getSteerAngle ? getSteerAngle() : 0;
     for (const L of layers) {
-      const move = seaPhase * L.speed + steerAngle * 0.015;
+      const move = seaPhase * L.speed + angle * 0.015;
       for (let x = 0; x < W; x++) {
         const ph = x * L.freq - move + L.phaseOff;
         const profile = Math.sin(ph) + 0.32 * Math.sin(2 * ph - 0.6) + 0.16 * Math.sin(ph * 0.52 + 1.3);

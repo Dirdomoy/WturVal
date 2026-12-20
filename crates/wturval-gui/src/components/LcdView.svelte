@@ -4,7 +4,7 @@
   import { store } from '../lib/store.svelte';
   import type { LcdStatusPosition, LcdTheme } from '../lib/types';
 
-  const ACCENTS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#3B82F6', '#06B6D4', '#10B981', '#64748B'];
+  const ACCENTS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#9F7E32', '#82583E', '#F3E3CC'];
 
   let selectedCellIdx = $state(0);
   let newPathInput = $state('');

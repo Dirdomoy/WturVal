@@ -42,7 +42,7 @@
     { id: 'iso1', idx: '31', label: 'ISO1', sub: 'ISO2' },
   ];
 
-  const ACCENT_PRESETS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#3B82F6', '#06B6D4', '#10B981', '#64748B'];
+  const ACCENT_PRESETS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#9F7E32', '#82583E', '#F3E3CC'];
 
   const COMPASS_TICKS = Array.from({ length: 72 }, (_, i) => {
     const a = (i * 5 * Math.PI) / 180;
@@ -71,12 +71,18 @@
   );
   const activeCellIdx = $derived(selectedMeta?.function_index ?? null);
 
-  // Live spring-physics helm & needle driven by SpaceMouse 6DoF axes or drag/wheel
-  let wheelAngle = $state(0);
-  let needleAngle = $state(0);
+  // Live spring-physics helm & needle driven directly via DOM refs (zero Svelte rerenders at 60 FPS)
+  let wheelGroupEl = $state<SVGGElement | null>(null);
+  let needleGroupEl = $state<SVGGElement | null>(null);
+  let txTextEl = $state<HTMLElement | null>(null);
+  let tyTextEl = $state<HTMLElement | null>(null);
+  let rzTextEl = $state<HTMLElement | null>(null);
+
+  let wheelAngleVal = 0;
+  let needleAngleVal = 0;
   let needleVel = 0;
-  let helmDx = $state(0);
-  let helmDy = $state(0);
+  let helmDxVal = 0;
+  let helmDyVal = 0;
   let targetAngle = 0;
   let targetDx = 0;
   let targetDy = 0;
@@ -85,19 +91,39 @@
   let dragStartY = 0;
   let rafId: number | null = null;
 
+  function applyHelmDom(): void {
+    if (wheelGroupEl) {
+      wheelGroupEl.setAttribute(
+        'transform',
+        `translate(${helmDxVal.toFixed(2)} ${helmDyVal.toFixed(2)}) rotate(${wheelAngleVal.toFixed(2)} 120 120)`,
+      );
+    }
+    if (needleGroupEl) {
+      needleGroupEl.setAttribute(
+        'transform',
+        `rotate(${(needleAngleVal * 0.65).toFixed(2)} 120 120)`,
+      );
+    }
+    if (txTextEl) txTextEl.textContent = String(Math.round(helmDxVal * 24));
+    if (tyTextEl) tyTextEl.textContent = String(Math.round(helmDyVal * 24));
+    if (rzTextEl) rzTextEl.textContent = `${Math.round(wheelAngleVal)}°`;
+  }
+
   function stepPhysics(): void {
-    needleVel = (needleVel + (targetAngle - needleAngle) * 0.12) * 0.77;
-    needleAngle += needleVel;
-    helmDx += (targetDx - helmDx) * 0.25;
-    helmDy += (targetDy - helmDy) * 0.25;
-    wheelAngle += (targetAngle - wheelAngle) * 0.28;
+    needleVel = (needleVel + (targetAngle - needleAngleVal) * 0.14) * 0.78;
+    needleAngleVal += needleVel;
+    helmDxVal += (targetDx - helmDxVal) * 0.28;
+    helmDyVal += (targetDy - helmDyVal) * 0.28;
+    wheelAngleVal += (targetAngle - wheelAngleVal) * 0.30;
+
+    applyHelmDom();
 
     const settled =
-      Math.abs(targetAngle - needleAngle) < 0.08 &&
+      Math.abs(targetAngle - needleAngleVal) < 0.08 &&
       Math.abs(needleVel) < 0.05 &&
-      Math.abs(targetDx - helmDx) < 0.05 &&
-      Math.abs(targetDy - helmDy) < 0.05 &&
-      Math.abs(targetAngle - wheelAngle) < 0.08;
+      Math.abs(targetDx - helmDxVal) < 0.05 &&
+      Math.abs(targetDy - helmDyVal) < 0.05 &&
+      Math.abs(targetAngle - wheelAngleVal) < 0.08;
 
     if (!settled) {
       rafId = requestAnimationFrame(stepPhysics);
@@ -279,7 +305,7 @@
           cellNumPx={cfg.lcd.cell_num_px ?? 13}
           speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
           selectedKeyId={selectedMeta?.id ?? null}
-          steerAngle={wheelAngle}
+          getSteerAngle={() => wheelAngleVal}
           onselect={(cellIdx) => (store.selectedButtonId = `key${cellIdx + 1}`)}
         />
       {:else}
@@ -297,124 +323,140 @@
         </div>
       {/if}
 
-      <!-- Function keys 1..6 and 7..12 -->
-      <div class="lcd-keys-row">
-        {#each layer.lcd_cells.slice(0, 6) as cell, i}
-          {@render keyButton(`key${i + 1}`, String(i + 1).padStart(2, '0'), keyLabelFor(i), undefined, '', cell.accent ?? '#ECCF68', false)}
-        {/each}
-      </div>
-      <div class="lcd-keys-row">
-        {#each layer.lcd_cells.slice(6, 12) as cell, i}
-          {@render keyButton(`key${i + 7}`, String(i + 7).padStart(2, '0'), keyLabelFor(i + 6), undefined, '', cell.accent ?? '#ECCF68', false)}
-        {/each}
-      </div>
-
-      <!-- Lower deck: Left bank · 8-spoke helm & compass · Right bank -->
-      <div class="deck-lower">
-        <div class="bank-left">
-          {#each LEFT_TOP as k}
-            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+      <div class="flex-1 flex flex-col justify-center gap-3.5 py-2 pb-4 min-h-0">
+        <!-- Function keys 1..6 and 7..12 -->
+        <div class="lcd-keys-row">
+          {#each layer.lcd_cells.slice(0, 6) as cell, i}
+            {@render keyButton(`key${i + 1}`, String(i + 1).padStart(2, '0'), keyLabelFor(i), undefined, '', cell.accent ?? '#ECCF68', false)}
           {/each}
-          <div class="shift-row">
-            {#each LEFT_SHIFT_ROW as k}
+        </div>
+        <div class="lcd-keys-row">
+          {#each layer.lcd_cells.slice(6, 12) as cell, i}
+            {@render keyButton(`key${i + 7}`, String(i + 7).padStart(2, '0'), keyLabelFor(i + 6), undefined, '', cell.accent ?? '#ECCF68', false)}
+          {/each}
+        </div>
+
+        <!-- Lower deck: Left bank · 8-spoke helm & compass · Right bank -->
+        <div class="deck-lower">
+          <div class="bank-left">
+            {#each LEFT_TOP as k}
+              {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+            {/each}
+            <div class="shift-row">
+              {#each LEFT_SHIFT_ROW as k}
+                {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+              {/each}
+            </div>
+            {#each LEFT_BOT as k}
+              {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, k.span2)}
+            {/each}
+          </div>
+
+          <div class="flex flex-col items-center gap-1.5">
+            <svg
+              viewBox="0 0 240 240"
+              class="wheel-svg"
+              role="img"
+              aria-label="8-спицевый штурвал поверх компаса"
+              onpointerdown={onWheelDown}
+              onpointermove={onWheelMove}
+              onpointerup={onWheelUp}
+              onpointercancel={onWheelUp}
+              onwheel={onWheelScroll}
+            >
+              <defs>
+                <radialGradient id="compassDepth" cx="32%" cy="22%" r="74%">
+                  <stop offset="0%" stop-color="rgba(255,248,228,0.22)" />
+                  <stop offset="38%" stop-color="rgba(255,246,220,0.03)" />
+                  <stop offset="72%" stop-color="rgba(24,13,6,0.16)" />
+                  <stop offset="100%" stop-color="rgba(12,6,2,0.42)" />
+                </radialGradient>
+                <linearGradient id="compassBottomShade" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="45%" stop-color="rgba(0,0,0,0)" />
+                  <stop offset="100%" stop-color="rgba(18,10,4,0.34)" />
+                </linearGradient>
+                <filter id="nSh" x="-25%" y="-25%" width="150%" height="150%">
+                  <feDropShadow dx="1" dy="2.5" stdDeviation="2" flood-color="#000" flood-opacity="0.52" />
+                </filter>
+              </defs>
+
+              <circle cx="120" cy="120" r="108" fill="#efe0c2" stroke="#eccf68" stroke-width="2.6" />
+              <circle cx="120" cy="120" r="100" fill="none" stroke="rgba(63,43,29,0.34)" stroke-width="1" />
+              <g>
+                {#each COMPASS_TICKS as t}
+                  <line
+                    x1={t.x1}
+                    y1={t.y1}
+                    x2={t.x2}
+                    y2={t.y2}
+                    stroke={t.maj ? '#2b1b11' : 'rgba(63,43,29,0.45)'}
+                    stroke-width={t.maj ? 1.3 : 0.7}
+                  />
+                {/each}
+              </g>
+              <g class="serif" fill="#2b1b11" font-size="13" font-weight="bold" text-anchor="middle">
+                <text x="120" y="36">N</text>
+                <text x="206" y="124">E</text>
+                <text x="120" y="212">S</text>
+                <text x="34" y="124">W</text>
+              </g>
+
+              <g bind:this={needleGroupEl} filter="url(#nSh)" transform="rotate(0 120 120)">
+                <polygon points="120,44 126,120 120,120" fill="#b83440" />
+                <polygon points="120,44 114,120 120,120" fill="#7c1d26" />
+                <polygon points="120,196 114,120 120,120" fill="#6b5039" />
+                <polygon points="120,196 126,120 120,120" fill="#3a281a" />
+                <polygon points="196,120 120,125 120,120" fill="#eccf68" />
+                <polygon points="196,120 120,115 120,120" fill="#9c7a2c" />
+                <polygon points="44,120 120,115 120,120" fill="#eccf68" />
+                <polygon points="44,120 120,125 120,120" fill="#9c7a2c" />
+              </g>
+
+              <circle cx="120" cy="120" r="106.5" fill="url(#compassDepth)" pointer-events="none" />
+              <circle cx="120" cy="120" r="106.5" fill="url(#compassBottomShade)" pointer-events="none" />
+
+              <g bind:this={wheelGroupEl} transform="translate(0 0) rotate(0 120 120)">
+                {#each SPOKES as deg}
+                  <g transform={`rotate(${deg} 120 120)`}>
+                    <rect x="116.8" y="28" width="6.4" height="76" rx="2" fill="#5d3a23" />
+                    <rect x="115.6" y="48" width="8.8" height="4" rx="1" fill="#eccf68" />
+                  </g>
+                {/each}
+                <circle cx="120" cy="120" r="62" fill="none" stroke="#2b1b11" stroke-width="12" />
+                <circle cx="120" cy="120" r="62" fill="none" stroke="#eccf68" stroke-width="2" stroke-dasharray="14 6" />
+                <circle cx="120" cy="24" r="4.5" fill="#932b35" stroke="#eccf68" stroke-width="1.4" />
+                <circle cx="120" cy="120" r="15" fill="#1e140e" stroke="#eccf68" stroke-width="1.8" />
+                <circle cx="120" cy="120" r="4.5" fill="#eccf68" />
+              </g>
+            </svg>
+
+            <div class="mono text-[12px] text-[#eccf68] flex gap-4">
+              <span>Tx <b bind:this={txTextEl}>0</b></span>
+              <span>Ty <b bind:this={tyTextEl}>0</b></span>
+              <span>Rz <b bind:this={rzTextEl}>0°</b></span>
+            </div>
+          </div>
+
+          <div class="bank-right">
+            {#each RIGHT_KEYS as k}
               {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
             {/each}
           </div>
-          {#each LEFT_BOT as k}
-            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, k.span2)}
-          {/each}
         </div>
+      </div>
 
-        <div class="flex flex-col items-center gap-1.5">
-          <svg
-            viewBox="0 0 240 240"
-            class="wheel-svg"
-            role="img"
-            aria-label="8-спицевый штурвал поверх компаса"
-            onpointerdown={onWheelDown}
-            onpointermove={onWheelMove}
-            onpointerup={onWheelUp}
-            onpointercancel={onWheelUp}
-            onwheel={onWheelScroll}
-          >
-            <defs>
-              <radialGradient id="compassDepth" cx="32%" cy="22%" r="74%">
-                <stop offset="0%" stop-color="rgba(255,248,228,0.22)" />
-                <stop offset="38%" stop-color="rgba(255,246,220,0.03)" />
-                <stop offset="72%" stop-color="rgba(24,13,6,0.16)" />
-                <stop offset="100%" stop-color="rgba(12,6,2,0.42)" />
-              </radialGradient>
-              <linearGradient id="compassBottomShade" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="45%" stop-color="rgba(0,0,0,0)" />
-                <stop offset="100%" stop-color="rgba(18,10,4,0.34)" />
-              </linearGradient>
-              <filter id="nSh" x="-25%" y="-25%" width="150%" height="150%">
-                <feDropShadow dx="1" dy="2.5" stdDeviation="2" flood-color="#000" flood-opacity="0.52" />
-              </filter>
-            </defs>
-
-            <circle cx="120" cy="120" r="108" fill="#efe0c2" stroke="#eccf68" stroke-width="2.6" />
-            <circle cx="120" cy="120" r="100" fill="none" stroke="rgba(63,43,29,0.34)" stroke-width="1" />
-            <g>
-              {#each COMPASS_TICKS as t}
-                <line
-                  x1={t.x1}
-                  y1={t.y1}
-                  x2={t.x2}
-                  y2={t.y2}
-                  stroke={t.maj ? '#2b1b11' : 'rgba(63,43,29,0.45)'}
-                  stroke-width={t.maj ? 1.3 : 0.7}
-                />
-              {/each}
-            </g>
-            <g class="serif" fill="#2b1b11" font-size="13" font-weight="bold" text-anchor="middle">
-              <text x="120" y="36">N</text>
-              <text x="206" y="124">E</text>
-              <text x="120" y="212">S</text>
-              <text x="34" y="124">W</text>
-            </g>
-
-            <g filter="url(#nSh)" transform={`rotate(${(needleAngle * 0.65).toFixed(1)} 120 120)`}>
-              <polygon points="120,44 126,120 120,120" fill="#b83440" />
-              <polygon points="120,44 114,120 120,120" fill="#7c1d26" />
-              <polygon points="120,196 114,120 120,120" fill="#6b5039" />
-              <polygon points="120,196 126,120 120,120" fill="#3a281a" />
-              <polygon points="196,120 120,125 120,120" fill="#eccf68" />
-              <polygon points="196,120 120,115 120,120" fill="#9c7a2c" />
-              <polygon points="44,120 120,115 120,120" fill="#eccf68" />
-              <polygon points="44,120 120,125 120,120" fill="#9c7a2c" />
-            </g>
-
-            <circle cx="120" cy="120" r="106.5" fill="url(#compassDepth)" pointer-events="none" />
-            <circle cx="120" cy="120" r="106.5" fill="url(#compassBottomShade)" pointer-events="none" />
-
-            <g transform={`translate(${helmDx.toFixed(1)} ${helmDy.toFixed(1)}) rotate(${wheelAngle.toFixed(1)} 120 120)`}>
-              {#each SPOKES as deg}
-                <g transform={`rotate(${deg} 120 120)`}>
-                  <rect x="116.8" y="28" width="6.4" height="76" rx="2" fill="#5d3a23" />
-                  <rect x="115.6" y="48" width="8.8" height="4" rx="1" fill="#eccf68" />
-                </g>
-              {/each}
-              <circle cx="120" cy="120" r="62" fill="none" stroke="#2b1b11" stroke-width="12" />
-              <circle cx="120" cy="120" r="62" fill="none" stroke="#eccf68" stroke-width="2" stroke-dasharray="14 6" />
-              <circle cx="120" cy="24" r="4.5" fill="#932b35" stroke="#eccf68" stroke-width="1.4" />
-              <circle cx="120" cy="120" r="15" fill="#1e140e" stroke="#eccf68" stroke-width="1.8" />
-              <circle cx="120" cy="120" r="4.5" fill="#eccf68" />
-            </g>
-          </svg>
-
-          <div class="mono text-[12px] text-[#eccf68] flex gap-4">
-            <span>Tx <b>{Math.round(helmDx * 24)}</b></span>
-            <span>Ty <b>{Math.round(helmDy * 24)}</b></span>
-            <span>Rz <b>{Math.round(wheelAngle)}°</b></span>
-          </div>
+      <!-- Compact bottom status bar -->
+      <div class="pt-2.5 border-t border-[rgba(130,88,62,0.3)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="mono text-[#ccb598]">{store.daemon?.active_process ?? 'Ожидание окна'}</span>
+          <span class={store.daemon?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}>R-LOCK</span>
+          <span class={store.daemon?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}>T-LOCK</span>
+          <span class={store.daemon?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}>DOM</span>
+          <span class={store.daemon?.led_on ? 'badge badge-ok' : 'badge badge-muted'}>
+            LED {store.daemon?.led_on ? 'Вкл' : 'Выкл'}
+          </span>
         </div>
-
-        <div class="bank-right">
-          {#each RIGHT_KEYS as k}
-            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
-          {/each}
-        </div>
+        <span>Кликните клавишу для настройки · крутите шайбу или штурвал</span>
       </div>
     {/if}
   </section>
@@ -424,15 +466,20 @@
     <div class="section-head">Инспектор клавиши</div>
 
     {#if selectedMeta && layer}
+      {@const previewIsShort = isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space')}
       <div class="flex justify-center py-1">
-        <div class="key-socket" style="width: auto;">
+        <div
+          class="key-socket"
+          style="width: auto;"
+          style:border-radius={previewIsShort ? '999px' : '8px'}
+        >
           <div
             class="keycap kc-brass pointer-events-none min-w-[96px]"
-            style:border-radius={isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space') ? '999px' : '5px'}
+            style:border-radius={previewIsShort ? '999px' : '5px'}
           >
             <span
               class="key-dish min-h-[52px] items-center justify-center"
-              style:border-radius={isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space') ? '999px' : '4px'}
+              style:border-radius={previewIsShort ? '999px' : '4px'}
             >
               <span class="mono text-[10px] opacity-70">{selectedMeta.id}</span>
               <span class="serif text-[17px] font-bold">{displayMetaLabel(selectedMeta.id)}</span>

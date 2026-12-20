@@ -133,8 +133,8 @@ export class AppStore {
       const delay = this.daemon === null
         ? 1500
         : this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes'
-          ? 120
-          : 800;
+          ? 25
+          : 500;
       this.pollTimer = setTimeout(tick, delay);
     };
     void tick();

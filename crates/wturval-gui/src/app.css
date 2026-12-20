@@ -32,21 +32,25 @@
 .sail-cw {
   transform-origin: 540px 440px;
   animation: spinCW 110s linear infinite;
+  will-change: transform;
 }
 
 .sail-ccw {
   transform-origin: 540px 440px;
   animation: spinCCW 160s linear infinite;
+  will-change: transform;
 }
 
 .sail-rays {
   transform-origin: 540px 440px;
   animation: spinCW 240s linear infinite;
+  will-change: transform;
 }
 
 .sail-rose-east {
   transform-origin: 1050px 220px;
   animation: spinCCW 145s linear infinite;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -60,10 +64,9 @@
 
 /* Panels & section headers */
 .panel {
-  background: var(--bg-surface);
+  background: rgba(21, 14, 10, 0.92);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  backdrop-filter: blur(2px);
 }
 
 .panel-inset {
@@ -773,4 +776,37 @@
 
 .wheel-svg:active {
   cursor: grabbing;
+}
+
+@media (min-width: 1120px) {
+  .lcd-keys-row {
+    max-width: 576px;
+    gap: 10px;
+  }
+
+  .deck-lower {
+    grid-template-columns: 154px 276px 154px;
+    gap: 28px;
+  }
+
+  .bank-left,
+  .bank-right {
+    width: 154px;
+    gap: 10px;
+  }
+
+  .bank-left .shift-row {
+    width: 154px;
+    grid-template-columns: 84px 60px;
+    gap: 10px;
+  }
+
+  .key-wrap.span-2 .key-socket {
+    width: 148px;
+  }
+
+  .wheel-svg {
+    width: 264px;
+    height: 264px;
+  }
 }
