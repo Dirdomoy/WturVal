@@ -96,6 +96,10 @@
   let unsubAxes: (() => void) | null = null;
   let stageObserver: ResizeObserver | null = null;
 
+  let lastTxText = '';
+  let lastTyText = '';
+  let lastRzText = '';
+
   function applyHelmDom(): void {
     if (wheelGroupEl) {
       wheelGroupEl.setAttribute(
@@ -109,15 +113,27 @@
         `rotate(${(needleAngleVal * 0.65).toFixed(2)} 120 120)`,
       );
     }
-    if (txTextEl) txTextEl.textContent = String(Math.round(helmDxVal * 24));
-    if (tyTextEl) tyTextEl.textContent = String(Math.round(helmDyVal * 24));
-    if (rzTextEl) rzTextEl.textContent = `${Math.round(wheelAngleVal)}°`;
+    const txS = String(Math.round(helmDxVal * 24));
+    if (txTextEl && txS !== lastTxText) {
+      lastTxText = txS;
+      txTextEl.textContent = txS;
+    }
+    const tyS = String(Math.round(helmDyVal * 24));
+    if (tyTextEl && tyS !== lastTyText) {
+      lastTyText = tyS;
+      tyTextEl.textContent = tyS;
+    }
+    const rzS = `${Math.round(wheelAngleVal)}°`;
+    if (rzTextEl && rzS !== lastRzText) {
+      lastRzText = rzS;
+      rzTextEl.textContent = rzS;
+    }
   }
 
   function stepPhysics(ts: number): void {
     const dt = lastTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
-    const alpha = 1 - Math.exp(-22 * dt);
+    const alpha = 1 - Math.exp(-18 * dt);
 
     needleVel += (targetAngle - needleAngleVal) * 180 * dt;
     needleVel *= Math.exp(-10 * dt);
@@ -334,7 +350,7 @@
               layerName={layer.name}
               layerIndex={store.layerIdx}
               layerCount={profile.layers.length}
-              waveFps={cfg.lcd.wave_fps ?? 0}
+              waveFps={cfg.lcd.wave_fps ?? 5}
               cellNumPx={cfg.lcd.cell_num_px ?? 13}
               speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
               selectedKeyId={selectedMeta?.id ?? null}

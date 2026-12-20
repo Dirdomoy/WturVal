@@ -1,4 +1,3 @@
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   daemonControl,
   getDaemonStatus,
@@ -80,11 +79,12 @@ export class AppStore {
   toast = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   loadError = $state<string | null>(null);
 
-  // Non-reactive high-frequency 6DoF telemetry channel (UDP 38417 -> Tauri event)
+  // Non-reactive high-frequency 6DoF telemetry channel (direct binary WebSocket)
   liveAxes: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private axesListeners = new Set<(axes: readonly number[]) => void>();
-  private unlistenAxes: UnlistenFn | null = null;
-  private lastUdpAxesMs = 0;
+  private axesWs: WebSocket | null = null;
+  private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastWsAxesMs = 0;
 
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -99,7 +99,7 @@ export class AppStore {
     };
   }
 
-  private pushAxes(axes: readonly number[]): void {
+  private pushAxes(axes: ArrayLike<number>): void {
     if (axes.length < 6) return;
     this.liveAxes[0] = axes[0];
     this.liveAxes[1] = axes[1];
@@ -157,19 +157,7 @@ export class AppStore {
         this.selectedButtonId = catalog[0].id;
       }
       this.schedulePreview(0);
-      try {
-        const unlisten = await listen<number[]>('wturval://axes', (ev) => {
-          this.lastUdpAxesMs = performance.now();
-          this.pushAxes(ev.payload);
-        });
-        if (this.stopped) {
-          unlisten();
-        } else {
-          this.unlistenAxes = unlisten;
-        }
-      } catch {
-        // Non-Tauri browser preview falls back to HTTP /status polling for axes.
-      }
+      this.connectAxesWs();
       this.startPolling();
     } catch (e) {
       this.loadError = e instanceof Error ? e.message : String(e);
@@ -178,11 +166,47 @@ export class AppStore {
     }
   }
 
+  private connectAxesWs(): void {
+    if (this.stopped) return;
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    try {
+      const ws = new WebSocket('ws://127.0.0.1:38413/ws/axes');
+      ws.binaryType = 'arraybuffer';
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 24) {
+          this.lastWsAxesMs = performance.now();
+          this.pushAxes(new Float32Array(ev.data, 0, 6));
+        }
+      };
+      ws.onerror = () => {
+        ws.close();
+      };
+      ws.onclose = () => {
+        if (this.axesWs === ws) this.axesWs = null;
+        if (!this.stopped) {
+          this.wsReconnectTimer = setTimeout(() => this.connectAxesWs(), 1000);
+        }
+      };
+      this.axesWs = ws;
+    } catch {
+      if (!this.stopped) {
+        this.wsReconnectTimer = setTimeout(() => this.connectAxesWs(), 1000);
+      }
+    }
+  }
+
   destroy(): void {
     this.stopped = true;
-    if (this.unlistenAxes) {
-      this.unlistenAxes();
-      this.unlistenAxes = null;
+    if (this.wsReconnectTimer) {
+      clearTimeout(this.wsReconnectTimer);
+      this.wsReconnectTimer = null;
+    }
+    if (this.axesWs) {
+      this.axesWs.close();
+      this.axesWs = null;
     }
     this.axesListeners.clear();
     if (this.pollTimer) clearTimeout(this.pollTimer);
@@ -205,9 +229,9 @@ export class AppStore {
       if (!daemonMetaEqual(this.daemon, next)) {
         this.daemon = next;
       }
-      if (next?.last_axes && performance.now() - this.lastUdpAxesMs > 500) {
+      if (next?.last_axes && performance.now() - this.lastWsAxesMs > 600) {
         this.pushAxes(next.last_axes);
-      } else if (!next && performance.now() - this.lastUdpAxesMs > 500) {
+      } else if (!next && performance.now() - this.lastWsAxesMs > 600) {
         this.pushAxes([0, 0, 0, 0, 0, 0]);
       }
       const delay = next === null

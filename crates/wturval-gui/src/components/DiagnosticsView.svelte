@@ -9,6 +9,7 @@
   let barEls = $state<(HTMLDivElement | null)[]>([null, null, null, null, null, null]);
   let valEls = $state<(HTMLSpanElement | null)[]>([null, null, null, null, null, null]);
   const displayAxes = [0, 0, 0, 0, 0, 0];
+  const lastValTexts = ['', '', '', '', '', ''];
   let targetAxes = [0, 0, 0, 0, 0, 0];
   let rafId: number | null = null;
   let lastTs: number | null = null;
@@ -17,7 +18,7 @@
   function stepBars(ts: number): void {
     const dt = lastTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
-    const alpha = 1 - Math.exp(-24 * dt);
+    const alpha = 1 - Math.exp(-20 * dt);
 
     let moving = false;
     for (let i = 0; i < 6; i++) {
@@ -35,8 +36,10 @@
         bar.style.transform = `scaleX(${clamped.toFixed(4)})`;
       }
       const label = valEls[i];
-      if (label) {
-        label.textContent = val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2);
+      const txt = val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2);
+      if (label && txt !== lastValTexts[i]) {
+        lastValTexts[i] = txt;
+        label.textContent = txt;
       }
     }
     if (moving) {

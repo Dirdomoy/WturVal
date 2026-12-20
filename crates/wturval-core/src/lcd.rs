@@ -283,17 +283,21 @@ impl LcdDevice {
         })
     }
 
-    pub fn send_bitmap(&self, bitmap: &[u16]) -> Result<Vec<usize>> {
-        let packets = encode_frame_packets(bitmap)?;
+    pub fn send_packets(&self, packets: &[Vec<u8>]) -> Result<Vec<usize>> {
         let mut sizes = Vec::with_capacity(packets.len());
         for packet in packets {
             let len = packet.len();
-            block_on(self.interface.bulk_out(self.bulk_out_ep, packet))
+            block_on(self.interface.bulk_out(self.bulk_out_ep, packet.clone()))
                 .into_result()
                 .context("USB bulk_out transfer to LCD failed")?;
             sizes.push(len);
         }
         Ok(sizes)
+    }
+
+    pub fn send_bitmap(&self, bitmap: &[u16]) -> Result<Vec<usize>> {
+        let packets = encode_frame_packets(bitmap)?;
+        self.send_packets(&packets)
     }
 }
 

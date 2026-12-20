@@ -1,19 +1,17 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
 use wturval_core::config::AppConfig;
 use wturval_core::device::Button;
 use wturval_core::lcd_render::{cells_from_layer, hud_status_from_profile, render_grid_png};
 
 const DAEMON_IPC_ADDR: &str = "127.0.0.1:38413";
-const GUI_TELEMETRY_UDP_PORT: u16 = 38417;
 
 const ALL_BUTTONS: [Button; 31] = [
     Button::Key1,
@@ -748,38 +746,8 @@ fn install_integration_sync(target: String, target_path: Option<String>) -> Resu
     }
 }
 
-fn parse_wtv1_packet(buf: &[u8]) -> Option<[f32; 6]> {
-    if buf.len() < 28 || &buf[0..4] != b"WTV1" {
-        return None;
-    }
-    let mut axes = [0.0f32; 6];
-    for (i, slot) in axes.iter_mut().enumerate() {
-        let off = 4 + i * 4;
-        *slot = f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
-    }
-    Some(axes)
-}
-
-fn spawn_axes_udp_listener(handle: tauri::AppHandle) {
-    let Ok(sock) = UdpSocket::bind(("127.0.0.1", GUI_TELEMETRY_UDP_PORT)) else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        while let Ok((n, _)) = sock.recv_from(&mut buf) {
-            if let Some(axes) = parse_wtv1_packet(&buf[..n]) {
-                let _ = handle.emit("wturval://axes", axes);
-            }
-        }
-    });
-}
-
 pub fn run() {
     tauri::Builder::default()
-        .setup(|app| {
-            spawn_axes_udp_listener(app.handle().clone());
-            Ok(())
-        })
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
@@ -831,22 +799,5 @@ mod tests {
         let existing = "[editor_plugins]\nenabled=PackedStringArray(\"res://addons/other/plugin.cfg\")\n";
         let merged = patch_godot_project_enabled(existing, plugin);
         assert!(merged.contains("\"res://addons/other/plugin.cfg\", \"res://addons/wturval_spacemouse/plugin.cfg\""));
-    }
-
-    #[test]
-    fn test_parse_wtv1_packet() {
-        let mut pkt = [0u8; 28];
-        pkt[0..4].copy_from_slice(b"WTV1");
-        let expected = [0.25f32, -0.5, 0.75, -1.0, 0.0, 0.125];
-        for (i, val) in expected.iter().enumerate() {
-            let off = 4 + i * 4;
-            pkt[off..off + 4].copy_from_slice(&val.to_le_bytes());
-        }
-        assert_eq!(parse_wtv1_packet(&pkt), Some(expected));
-        assert_eq!(parse_wtv1_packet(&pkt[..27]), None);
-
-        let mut bad_magic = pkt;
-        bad_magic[0..4].copy_from_slice(b"NOPE");
-        assert_eq!(parse_wtv1_packet(&bad_magic), None);
     }
 }

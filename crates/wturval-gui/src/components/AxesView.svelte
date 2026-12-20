@@ -20,6 +20,7 @@
   let dotEl = $state<SVGCircleElement | null>(null);
   let magTextEl = $state<HTMLSpanElement | null>(null);
   let displayMag = 0;
+  let lastMagText = '';
   let targetMag = 0;
   let rafId: number | null = null;
   let lastTs: number | null = null;
@@ -28,14 +29,16 @@
   function stepDot(ts: number): void {
     const dt = lastTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
     lastTs = ts;
-    const alpha = 1 - Math.exp(-24 * dt);
+    const alpha = 1 - Math.exp(-20 * dt);
 
     displayMag += (targetMag - displayMag) * alpha;
     if (Math.abs(targetMag - displayMag) < 0.0015) {
       displayMag = targetMag;
     }
-    if (magTextEl) {
-      magTextEl.textContent = `Вход: ${Math.round(displayMag * 100)}%`;
+    const magStr = `Вход: ${Math.round(displayMag * 100)}%`;
+    if (magTextEl && magStr !== lastMagText) {
+      lastMagText = magStr;
+      magTextEl.textContent = magStr;
     }
     if (dotEl) {
       if (displayMag > 0.005) {

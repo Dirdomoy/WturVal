@@ -2,12 +2,163 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use wturval_core::lcd_render::WidgetLine;
+
+type AxesState = (Mutex<(u64, [f32; 6])>, Condvar);
+
+#[derive(Clone)]
+pub struct AxesBroadcaster {
+    inner: Arc<AxesState>,
+}
+
+impl AxesBroadcaster {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new((Mutex::new((0, [0.0; 6])), Condvar::new())),
+        }
+    }
+
+    pub fn publish(&self, axes: [f32; 6]) {
+        let (lock, cv) = &*self.inner;
+        if let Ok(mut g) = lock.lock() {
+            g.0 = g.0.wrapping_add(1);
+            g.1 = axes;
+            cv.notify_all();
+        }
+    }
+
+    pub fn current(&self) -> (u64, [f32; 6]) {
+        self.inner
+            .0
+            .lock()
+            .map(|g| *g)
+            .unwrap_or((0, [0.0; 6]))
+    }
+
+    pub fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, [f32; 6])> {
+        let (lock, cv) = &*self.inner;
+        let guard = lock.lock().ok()?;
+        if guard.0 != last_seq {
+            return Some(*guard);
+        }
+        let (guard, _) = cv.wait_timeout(guard, timeout).ok()?;
+        if guard.0 != last_seq {
+            Some(*guard)
+        } else {
+            None
+        }
+    }
+}
+
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xEFCD_AB89;
+    let mut h2: u32 = 0x98BA_DCFE;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xC3D2_E1F0;
+
+    let bit_len = (data.len() as u64) * 8;
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    let mut w = [0u32; 80];
+    for chunk in msg.as_chunks::<64>().0 {
+        for (i, slot) in w[..16].iter_mut().enumerate() {
+            let off = i * 4;
+            *slot = u32::from_be_bytes([chunk[off], chunk[off + 1], chunk[off + 2], chunk[off + 3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn ws_accept_key(client_key: &str) -> String {
+    const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    let mut input = String::with_capacity(client_key.trim().len() + WS_GUID.len());
+    input.push_str(client_key.trim());
+    input.push_str(WS_GUID);
+    base64_encode(&sha1_digest(input.as_bytes()))
+}
+
+fn encode_ws_axes_frame(axes: [f32; 6]) -> [u8; 26] {
+    let mut frame = [0u8; 26];
+    frame[0] = 0x82; // FIN = 1, opcode = binary
+    frame[1] = 24;   // unmasked server->client, 6 * f32 LE payload
+    for (i, val) in axes.into_iter().enumerate() {
+        let off = 2 + i * 4;
+        frame[off..off + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    frame
+}
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct DaemonStatusSnapshot {
@@ -57,6 +208,7 @@ pub fn spawn_ipc_server(
     port: u16,
     snapshot: Arc<Mutex<DaemonStatusSnapshot>>,
     tx: Sender<IpcCommand>,
+    axes_bus: AxesBroadcaster,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<thread::JoinHandle<()>> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
@@ -66,7 +218,7 @@ pub fn spawn_ipc_server(
         while !shutdown.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    handle_client(stream, &snapshot, &tx);
+                    handle_client(stream, &snapshot, &tx, &axes_bus, &shutdown);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(2));
@@ -80,7 +232,7 @@ pub fn spawn_ipc_server(
     Ok(handle)
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>, Option<String>)> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = stream.set_nonblocking(false);
 
@@ -109,17 +261,17 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
 
-    let content_len = lines
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
+    let mut content_len = 0usize;
+    let mut ws_key = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("Content-Length") {
-                v.trim().parse::<usize>().ok()
-            } else {
-                None
+                content_len = v.trim().parse::<usize>().unwrap_or(0).min(256 * 1024);
+            } else if k.eq_ignore_ascii_case("Sec-WebSocket-Key") {
+                ws_key = Some(v.trim().to_string());
             }
-        })
-        .unwrap_or(0)
-        .min(256 * 1024);
+        }
+    }
 
     while buf.len() < header_end + content_len {
         let n = stream.read(&mut chunk).ok()?;
@@ -130,7 +282,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)
     }
 
     let body = buf[header_end..(header_end + content_len).min(buf.len())].to_vec();
-    Some((method, path, body))
+    Some((method, path, body, ws_key))
 }
 
 fn write_json_response(stream: &mut TcpStream, status: &str, body: &str) {
@@ -145,13 +297,49 @@ fn handle_client(
     mut stream: TcpStream,
     snapshot: &Arc<Mutex<DaemonStatusSnapshot>>,
     tx: &Sender<IpcCommand>,
+    axes_bus: &AxesBroadcaster,
+    shutdown: &Arc<AtomicBool>,
 ) {
     let _ = stream.set_nodelay(true);
-    let Some((method, path, body)) = read_http_request(&mut stream) else {
+    let Some((method, path, body, ws_key)) = read_http_request(&mut stream) else {
         return;
     };
 
     match (method.as_str(), path.as_str()) {
+        ("GET", "/ws/axes") => {
+            let Some(key) = ws_key else {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"missing Sec-WebSocket-Key"}"#,
+                );
+                return;
+            };
+            let accept = ws_accept_key(&key);
+            let resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(resp.as_bytes()).is_err() {
+                return;
+            }
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+            let bus = axes_bus.clone();
+            let stop = Arc::clone(shutdown);
+            thread::spawn(move || {
+                let (mut last_seq, init_axes) = bus.current();
+                if stream.write_all(&encode_ws_axes_frame(init_axes)).is_err() {
+                    return;
+                }
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some((seq, axes)) = bus.wait_next(last_seq, Duration::from_millis(250)) {
+                        last_seq = seq;
+                        if stream.write_all(&encode_ws_axes_frame(axes)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
         ("GET", "/status") => {
             let json = match snapshot.lock() {
                 Ok(guard) => serde_json::to_string(&*guard).unwrap_or_else(|_| "{}".into()),
@@ -213,6 +401,32 @@ fn handle_client(
         },
         _ => {
             write_json_response(&mut stream, "404 Not Found", r#"{"ok":false,"error":"not found"}"#);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ws_accept_key_rfc6455_vector() {
+        assert_eq!(
+            ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[test]
+    fn test_encode_ws_axes_frame() {
+        let axes = [0.25f32, -0.5, 0.75, -1.0, 0.0, 0.125];
+        let frame = encode_ws_axes_frame(axes);
+        assert_eq!(frame[0], 0x82);
+        assert_eq!(frame[1], 24);
+        for (i, expected) in axes.into_iter().enumerate() {
+            let off = 2 + i * 4;
+            let got = f32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]]);
+            assert_eq!(got, expected);
         }
     }
 }
