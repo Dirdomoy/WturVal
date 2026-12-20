@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
 
@@ -11,23 +11,28 @@
   const displayAxes = [0, 0, 0, 0, 0, 0];
   let targetAxes = [0, 0, 0, 0, 0, 0];
   let rafId: number | null = null;
+  let lastTs: number | null = null;
+  let unsubAxes: (() => void) | null = null;
 
-  function stepBars(): void {
+  function stepBars(ts: number): void {
+    const dt = lastTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+    lastTs = ts;
+    const alpha = 1 - Math.exp(-24 * dt);
+
     let moving = false;
     for (let i = 0; i < 6; i++) {
       const diff = targetAxes[i] - displayAxes[i];
-      if (Math.abs(diff) >= 0.002) {
-        displayAxes[i] += diff * 0.34;
+      if (Math.abs(diff) >= 0.0015) {
+        displayAxes[i] += diff * alpha;
         moving = true;
       } else {
         displayAxes[i] = targetAxes[i];
       }
       const val = displayAxes[i];
-      const pct = Math.min(50, Math.abs(val) * 50);
+      const clamped = Math.max(-1, Math.min(1, val));
       const bar = barEls[i];
       if (bar) {
-        bar.style.left = val >= 0 ? '50%' : `${(50 - pct).toFixed(2)}%`;
-        bar.style.width = `${pct.toFixed(2)}%`;
+        bar.style.transform = `scaleX(${clamped.toFixed(4)})`;
       }
       const label = valEls[i];
       if (label) {
@@ -38,18 +43,22 @@
       rafId = requestAnimationFrame(stepBars);
     } else {
       rafId = null;
+      lastTs = null;
     }
   }
 
-  $effect(() => {
-    const a = store.daemon?.last_axes;
-    targetAxes = a ? [a[0], a[1], a[2], a[3], a[4], a[5]] : [0, 0, 0, 0, 0, 0];
-    if (rafId === null) {
-      rafId = requestAnimationFrame(stepBars);
-    }
+  onMount(() => {
+    unsubAxes = store.onAxes((a) => {
+      targetAxes = [a[0], a[1], a[2], a[3], a[4], a[5]];
+      if (rafId === null) {
+        lastTs = null;
+        rafId = requestAnimationFrame(stepBars);
+      }
+    });
   });
 
   onDestroy(() => {
+    unsubAxes?.();
     if (rafId !== null) cancelAnimationFrame(rafId);
   });
 </script>
@@ -164,8 +173,7 @@
           <div
             bind:this={barEls[idx]}
             class="absolute inset-y-0 rounded-full"
-            style:left="50%"
-            style:width="0%"
+            style="left: 50%; width: 50%; transform-origin: left center; transform: scaleX(0); will-change: transform;"
             style:background={idx < 3 ? '#eccf68' : '#4ea89b'}
           ></div>
         </div>

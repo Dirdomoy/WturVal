@@ -31,6 +31,8 @@
   }: Props = $props();
 
   let canvasEl = $state<HTMLCanvasElement | null>(null);
+  let cachedImg: ImageData | null = null;
+  let cachedU32: Uint32Array | null = null;
   let rafId: number | null = null;
   let seaPhase = 0;
   let lastSea = 0;
@@ -64,21 +66,22 @@
     if (!ctx) return;
     const W = canvas.width;
     const H = canvas.height;
-    const img = ctx.createImageData(W, H);
-    const d = img.data;
-    for (let p = 0; p < d.length; p += 4) {
-      d[p] = 12;
-      d[p + 1] = 7;
-      d[p + 2] = 4;
-      d[p + 3] = 255;
+    if (!cachedImg || cachedImg.width !== W || cachedImg.height !== H) {
+      cachedImg = ctx.createImageData(W, H);
+      cachedU32 = new Uint32Array(cachedImg.data.buffer);
     }
+    const img = cachedImg;
+    const d = img.data;
+    // Little-endian ABGR for #0C0704 (R=12, G=7, B=4, A=255)
+    cachedU32!.fill(0xff04070c);
 
+    const freqScale = 200 / W;
     const layers = [
-      { baseY: H * 0.32, amp: H * 0.085, freq: 0.055, speed: 0.45, phaseOff: 0.0, crest: [158, 126, 66], body: [63, 43, 29], fade: H * 0.24 },
-      { baseY: H * 0.49, amp: H * 0.105, freq: 0.072, speed: 0.72, phaseOff: 2.1, crest: [78, 168, 155], body: [98, 66, 45], fade: H * 0.26 },
-      { baseY: H * 0.65, amp: H * 0.095, freq: 0.088, speed: 1.02, phaseOff: 4.3, crest: [212, 182, 96], body: [76, 51, 34], fade: H * 0.22 },
+      { baseY: H * 0.32, amp: H * 0.085, freq: 0.055 * freqScale, speed: 0.45, phaseOff: 0.0, crest: [158, 126, 66], body: [63, 43, 29], fade: H * 0.24 },
+      { baseY: H * 0.49, amp: H * 0.105, freq: 0.072 * freqScale, speed: 0.72, phaseOff: 2.1, crest: [78, 168, 155], body: [98, 66, 45], fade: H * 0.26 },
+      { baseY: H * 0.65, amp: H * 0.095, freq: 0.088 * freqScale, speed: 1.02, phaseOff: 4.3, crest: [212, 182, 96], body: [76, 51, 34], fade: H * 0.22 },
     ];
-    const maxY = Math.floor(H * 0.88);
+    const maxY = Math.floor(H * 0.90);
     const angle = getSteerAngle ? getSteerAngle() : 0;
     for (const L of layers) {
       const move = seaPhase * L.speed + angle * 0.015;
@@ -115,22 +118,35 @@
 
   function loop(ts: number): void {
     const fps = Math.max(0, Math.min(12, Math.round(waveFps)));
-    if (!reduced && fps > 0) {
-      const interval = 1000 / fps;
-      if (ts - lastSea >= interval) {
-        seaPhase += 0.11 * (5 / fps);
-        renderSea();
-        lastSea = ts;
-      }
+    if (reduced || fps <= 0) {
+      rafId = null;
+      return;
+    }
+    const interval = 1000 / fps;
+    if (ts - lastSea >= interval) {
+      seaPhase += 0.11 * (5 / fps);
+      renderSea();
+      lastSea = ts;
     }
     rafId = requestAnimationFrame(loop);
   }
 
   onMount(() => {
     reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  });
+
+  $effect(() => {
+    const fps = Math.max(0, Math.min(12, Math.round(waveFps)));
+    if (!canvasEl) return;
     renderSea();
-    if (!reduced) {
-      rafId = requestAnimationFrame(loop);
+    if (!reduced && fps > 0) {
+      if (rafId === null) {
+        lastSea = 0;
+        rafId = requestAnimationFrame(loop);
+      }
+    } else if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
   });
 
@@ -140,8 +156,9 @@
 </script>
 
 <div class="lcd-frame">
-  <canvas bind:this={canvasEl} class="lcd-sea" width="200" height="52" aria-hidden="true"></canvas>
+  <canvas bind:this={canvasEl} class="lcd-sea" width="320" height="75" aria-hidden="true"></canvas>
 
+  <div class="lcd-rows">
   <div class="lcd-row">
     {#each cells.slice(0, 6) as cell, idx}
       {@const col = cell.accent ?? '#ECCF68'}
@@ -199,6 +216,7 @@
         </span>
       </button>
     {/each}
+  </div>
   </div>
 
   <div class="lcd-status-bar">

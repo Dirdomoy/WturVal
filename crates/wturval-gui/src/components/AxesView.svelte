@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
   import type { OutputMode } from '../lib/types';
@@ -16,23 +16,22 @@
   let procDraft = $state('');
 
   const profile = $derived(store.activeProfile);
-  const liveMag = $derived.by(() => {
-    const a = store.daemon?.last_axes;
-    if (!a) return 0;
-    const t = Math.hypot(a[0], a[1], a[2]);
-    const r = Math.hypot(a[3], a[4], a[5]);
-    return Math.min(1, Math.max(t, r));
-  });
 
   let dotEl = $state<SVGCircleElement | null>(null);
   let magTextEl = $state<HTMLSpanElement | null>(null);
   let displayMag = 0;
   let targetMag = 0;
   let rafId: number | null = null;
+  let lastTs: number | null = null;
+  let unsubAxes: (() => void) | null = null;
 
-  function stepDot(): void {
-    displayMag += (targetMag - displayMag) * 0.32;
-    if (Math.abs(targetMag - displayMag) < 0.002) {
+  function stepDot(ts: number): void {
+    const dt = lastTs === null ? 1 / 60 : Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+    lastTs = ts;
+    const alpha = 1 - Math.exp(-24 * dt);
+
+    displayMag += (targetMag - displayMag) * alpha;
+    if (Math.abs(targetMag - displayMag) < 0.0015) {
       displayMag = targetMag;
     }
     if (magTextEl) {
@@ -40,28 +39,36 @@
     }
     if (dotEl) {
       if (displayMag > 0.005) {
-        dotEl.setAttribute('opacity', '1');
-        dotEl.setAttribute('cx', (24 + displayMag * 232).toFixed(2));
-        dotEl.setAttribute('cy', (142 - evalCurve(displayMag) * 128).toFixed(2));
+        const x = 24 + displayMag * 232;
+        const y = 142 - evalCurve(displayMag) * 128;
+        dotEl.style.opacity = '1';
+        dotEl.style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`;
       } else {
-        dotEl.setAttribute('opacity', '0');
+        dotEl.style.opacity = '0';
       }
     }
-    if (Math.abs(targetMag - displayMag) >= 0.002) {
+    if (Math.abs(targetMag - displayMag) >= 0.0015) {
       rafId = requestAnimationFrame(stepDot);
     } else {
       rafId = null;
+      lastTs = null;
     }
   }
 
-  $effect(() => {
-    targetMag = liveMag;
-    if (rafId === null) {
-      rafId = requestAnimationFrame(stepDot);
-    }
+  onMount(() => {
+    unsubAxes = store.onAxes((a) => {
+      const t = Math.hypot(a[0], a[1], a[2]);
+      const r = Math.hypot(a[3], a[4], a[5]);
+      targetMag = Math.min(1, Math.max(t, r));
+      if (rafId === null) {
+        lastTs = null;
+        rafId = requestAnimationFrame(stepDot);
+      }
+    });
   });
 
   onDestroy(() => {
+    unsubAxes?.();
     if (rafId !== null) cancelAnimationFrame(rafId);
   });
 
@@ -210,13 +217,13 @@
             <path d={curvePath} fill="none" stroke="#eccf68" stroke-width="2.2" stroke-linecap="round" />
             <circle
               bind:this={dotEl}
-              cx="24"
-              cy="142"
+              cx="0"
+              cy="0"
               r="4.5"
               fill="#4ea89b"
               stroke="#0c0704"
               stroke-width="1.2"
-              opacity="0"
+              style="opacity: 0; transform-box: view-box; will-change: transform;"
             />
             <text x="24" y="153" fill="#988068" font-size="9">0</text>
             <text x="256" y="153" text-anchor="end" fill="#988068" font-size="9">100%</text>

@@ -1,3 +1,4 @@
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   daemonControl,
   getDaemonStatus,
@@ -22,6 +23,32 @@ import type {
 
 function emptyCells(): LcdCellConfig[] {
   return Array.from({ length: 12 }, () => ({ label: '', accent: '#ECCF68' }));
+}
+
+function daemonMetaEqual(a: DaemonStatus | null, b: DaemonStatus | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.hid_connected !== b.hid_connected ||
+    a.lcd_connected !== b.lcd_connected ||
+    a.active_process !== b.active_process ||
+    a.profile_name !== b.profile_name ||
+    a.layer_name !== b.layer_name ||
+    a.layer_index !== b.layer_index ||
+    a.lock_rotation !== b.lock_rotation ||
+    a.lock_translation !== b.lock_translation ||
+    a.dominant_axis !== b.dominant_axis ||
+    a.led_on !== b.led_on ||
+    a.soft_brightness !== b.soft_brightness ||
+    a.idle_phase !== b.idle_phase ||
+    a.pressed_buttons.length !== b.pressed_buttons.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.pressed_buttons.length; i++) {
+    if (a.pressed_buttons[i] !== b.pressed_buttons[i]) return false;
+  }
+  return true;
 }
 
 export function normalizeLayerCells(layer: LayerConfig): void {
@@ -53,10 +80,37 @@ export class AppStore {
   toast = $state<{ kind: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   loadError = $state<string | null>(null);
 
+  // Non-reactive high-frequency 6DoF telemetry channel (UDP 38417 -> Tauri event)
+  liveAxes: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+  private axesListeners = new Set<(axes: readonly number[]) => void>();
+  private unlistenAxes: UnlistenFn | null = null;
+  private lastUdpAxesMs = 0;
+
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+
+  onAxes(cb: (axes: readonly number[]) => void): () => void {
+    this.axesListeners.add(cb);
+    cb(this.liveAxes);
+    return () => {
+      this.axesListeners.delete(cb);
+    };
+  }
+
+  private pushAxes(axes: readonly number[]): void {
+    if (axes.length < 6) return;
+    this.liveAxes[0] = axes[0];
+    this.liveAxes[1] = axes[1];
+    this.liveAxes[2] = axes[2];
+    this.liveAxes[3] = axes[3];
+    this.liveAxes[4] = axes[4];
+    this.liveAxes[5] = axes[5];
+    for (const cb of this.axesListeners) {
+      cb(this.liveAxes);
+    }
+  }
 
   dirty = $derived.by(() => {
     if (!this.config) return false;
@@ -103,6 +157,19 @@ export class AppStore {
         this.selectedButtonId = catalog[0].id;
       }
       this.schedulePreview(0);
+      try {
+        const unlisten = await listen<number[]>('wturval://axes', (ev) => {
+          this.lastUdpAxesMs = performance.now();
+          this.pushAxes(ev.payload);
+        });
+        if (this.stopped) {
+          unlisten();
+        } else {
+          this.unlistenAxes = unlisten;
+        }
+      } catch {
+        // Non-Tauri browser preview falls back to HTTP /status polling for axes.
+      }
       this.startPolling();
     } catch (e) {
       this.loadError = e instanceof Error ? e.message : String(e);
@@ -113,6 +180,11 @@ export class AppStore {
 
   destroy(): void {
     this.stopped = true;
+    if (this.unlistenAxes) {
+      this.unlistenAxes();
+      this.unlistenAxes = null;
+    }
+    this.axesListeners.clear();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.previewTimer) clearTimeout(this.previewTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
@@ -129,11 +201,19 @@ export class AppStore {
   private startPolling(): void {
     const tick = async () => {
       if (this.stopped) return;
-      this.daemon = await getDaemonStatus();
-      const delay = this.daemon === null
+      const next = await getDaemonStatus();
+      if (!daemonMetaEqual(this.daemon, next)) {
+        this.daemon = next;
+      }
+      if (next?.last_axes && performance.now() - this.lastUdpAxesMs > 500) {
+        this.pushAxes(next.last_axes);
+      } else if (!next && performance.now() - this.lastUdpAxesMs > 500) {
+        this.pushAxes([0, 0, 0, 0, 0, 0]);
+      }
+      const delay = next === null
         ? 1500
         : this.activeTab === 'diagnostics' || this.activeTab === 'buttons' || this.activeTab === 'axes'
-          ? 25
+          ? 250
           : 500;
       this.pollTimer = setTimeout(tick, delay);
     };

@@ -31,6 +31,8 @@ use crate::input::InputEmulator;
 use crate::ipc::{spawn_ipc_server, DaemonStatusSnapshot, IpcCommand};
 use crate::media::MediaPlayer;
 
+const GUI_TELEMETRY_UDP_PORT: u16 = 38417;
+
 #[derive(Parser)]
 #[command(name = "wturval-daemon", about = "Background daemon for WturVal SpaceMouse Enterprise")]
 struct Cli {
@@ -606,6 +608,7 @@ fn run_daemon_loop(
                                     SPACEMOUSE_ENTERPRISE.axis_range,
                                 );
                                 state.last_axes = axes.as_array();
+                                send_udp_6dof(&udp, GUI_TELEMETRY_UDP_PORT, axes);
                                 if !axes.is_zero() {
                                     user_active = true;
                                 }
@@ -617,7 +620,15 @@ fn run_daemon_loop(
                                         let port = profile.effective_udp_port(state.cfg.udp_port);
                                         send_udp_6dof(&udp, port, axes);
                                     }
-                                    OutputMode::Emulate2d => input.emit_2d_motion(axes, dt),
+                                    OutputMode::Emulate2d => {
+                                        let gui_focused = state
+                                            .active_process
+                                            .as_deref()
+                                            .is_some_and(|p| p.eq_ignore_ascii_case("wturval-gui.exe"));
+                                        if !gui_focused {
+                                            input.emit_2d_motion(axes, dt);
+                                        }
+                                    }
                                     OutputMode::Disabled => {}
                                 }
                             }
