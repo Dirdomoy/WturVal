@@ -171,14 +171,13 @@
   {:else if action?.type === 'mouse_click'}
     <div class="seg-group">
       {#each [['left', 'ЛКМ'], ['middle', 'СКМ'], ['right', 'ПКМ']] as [btn, title]}
-        <button
-          type="button"
-          class="seg-btn"
-          class:active={action.button === btn}
-          onclick={() => onchange({ type: 'mouse_click', button: btn })}
-        >
-          {title}
-        </button>
+          <button
+            type="button"
+            class={['seg-btn', { active: action.button === btn }]}
+            onclick={() => onchange({ type: 'mouse_click', button: btn })}
+          >
+            {title}
+          </button>
       {/each}
     </div>
   {:else if action?.type === 'switch_layer'}

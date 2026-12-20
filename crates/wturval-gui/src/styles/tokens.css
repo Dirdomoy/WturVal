@@ -1,36 +1,54 @@
 :root {
   color-scheme: dark;
 
-  --bg-canvas: #111317;
-  --bg-surface: #171a21;
-  --bg-elevated: #1f242e;
-  --bg-hover: #252b37;
+  /* Admiralty v7 palette (Teenage Engineering × Морской эстамп) */
+  --bg-void: #0c0704;
+  --bg-deck: #140d09;
+  --bg-canvas: #140d09;
+  --bg-hull: #1b120c;
+  --bg-surface: rgba(21, 14, 10, 0.86);
+  --bg-elevated: #261810;
+  --bg-oak: #3f2b1d;
+  --bg-hover: #332116;
 
-  --border-subtle: #2a303d;
-  --border-strong: #3b4457;
+  --wood-rim: #82583e;
+  --border-subtle: rgba(130, 88, 62, 0.42);
+  --border-strong: rgba(236, 207, 104, 0.44);
 
-  --text-primary: #eef2f7;
-  --text-secondary: #9aa5b6;
-  --text-muted: #727f92;
+  --brass: #eccf68;
+  --brass-dim: #9f7e32;
+  --brass-soft: rgba(236, 207, 104, 0.14);
+  --lantern: #febc90;
+  --parchment: #f3e3cc;
+  --parchment-dim: #ccb598;
+  --wax: #932b35;
+  --wax-soft: rgba(147, 43, 53, 0.24);
+  --patina: #4ea89b;
+  --patina-soft: rgba(18, 34, 31, 0.82);
 
-  --accent: #38bdf8;
-  --accent-strong: #0ea5e9;
-  --accent-soft: rgba(56, 189, 248, 0.14);
-  --accent-ink: #08121a;
+  --text-primary: #f3e3cc;
+  --text-secondary: #ccb598;
+  --text-muted: #988068;
 
-  --ok: #22c55e;
-  --ok-soft: rgba(34, 197, 94, 0.14);
-  --warn: #f59e0b;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --danger: #ef4444;
-  --danger-soft: rgba(239, 68, 68, 0.14);
+  --accent: #eccf68;
+  --accent-strong: #f5db7d;
+  --accent-soft: rgba(236, 207, 104, 0.14);
+  --accent-ink: #140d09;
+
+  --ok: #4ea89b;
+  --ok-soft: rgba(78, 168, 155, 0.16);
+  --warn: #febc90;
+  --warn-soft: rgba(254, 188, 144, 0.14);
+  --danger: #b83440;
+  --danger-soft: rgba(147, 43, 53, 0.26);
 
   --radius-sm: 6px;
   --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-lg: 12px;
 
+  --font-serif: "EB Garamond", Georgia, "Palatino Linotype", serif;
   --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
 }
 
 * {
@@ -42,7 +60,7 @@ body,
 #app {
   height: 100%;
   margin: 0;
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-void);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
@@ -51,8 +69,8 @@ body,
 }
 
 ::selection {
-  background: var(--accent-soft);
-  color: var(--text-primary);
+  background: var(--brass-soft);
+  color: var(--parchment);
 }
 
 ::-webkit-scrollbar {
@@ -65,12 +83,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-subtle);
+  background: rgba(130, 88, 62, 0.45);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--border-strong);
+  background: rgba(236, 207, 104, 0.48);
 }
 
 input,
@@ -87,22 +105,31 @@ button {
 
 button:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: 0.48;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--brass);
   outline-offset: 2px;
 }
 
 input[type="range"] {
-  accent-color: var(--accent);
+  accent-color: var(--brass);
   cursor: pointer;
 }
 
 input[type="checkbox"] {
-  accent-color: var(--accent);
+  accent-color: var(--brass);
   cursor: pointer;
+}
+
+.serif {
+  font-family: var(--font-serif);
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .tabular-nums {

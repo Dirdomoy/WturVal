@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
 
   const AXES = ['Tx', 'Ty', 'Tz', 'Rx', 'Ry', 'Rz'];
@@ -8,15 +9,18 @@
 <div class="space-y-4 overflow-y-auto h-full pr-1">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h2 class="text-[18px] font-semibold">Диагностика в реальном времени</h2>
+      <h2 class="serif text-[20px] font-bold text-[#eccf68]">Диагностика в реальном времени</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
         Живые показания wturval-daemon по локальному IPC (127.0.0.1:38413)
       </p>
     </div>
-    <div class="flex gap-2">
-      <button type="button" class="btn-secondary" disabled={!d} onclick={() => store.sendControl('toggle_led')}>
-        Переключить LED
-      </button>
+    <div class="flex flex-wrap items-center gap-3">
+      <BrassToggle
+        checked={d?.led_on ?? false}
+        label="LED"
+        disabled={!d}
+        ontoggle={() => store.sendControl('toggle_led')}
+      />
       <button type="button" class="btn-secondary" disabled={!d} onclick={() => store.sendControl('next_layer')}>
         Следующий слой
       </button>
@@ -36,9 +40,9 @@
   {#if !d}
     <section class="panel p-5 flex flex-wrap items-center justify-between gap-3">
       <div class="space-y-1">
-        <div class="text-[14px] font-semibold text-[#fcd34d]">Демон сейчас не запущен</div>
+        <div class="serif text-[16px] font-bold text-[#febc90]">Демон сейчас не запущен</div>
         <p class="text-[12.5px] text-[var(--text-secondary)]">
-          Запустите <code class="font-[var(--font-mono)] text-[var(--text-primary)]">wturval-daemon.exe</code>,
+          Запустите <code class="mono text-[#f3e3cc]">wturval-daemon.exe</code>,
           чтобы видеть статус HID/LCD, активное окно и движение осей. Редактирование и сохранение конфига работают и без него.
         </p>
       </div>
@@ -55,40 +59,46 @@
 
   <!-- Status overview -->
   <section class="panel p-4">
-    <h3 class="text-[14px] font-semibold mb-3">Состояние устройства и профилей</h3>
+    <div class="section-head mb-3">Состояние устройства и профилей</div>
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]">
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">USB HID (MI_01)</div>
-        <span class={d?.hid_connected ? 'badge badge-ok' : 'badge badge-danger'}>
-          {d?.hid_connected ? 'Подключено' : 'Нет связи'}
-        </span>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">USB HID (MI_01)</div>
+        <div class="flex items-center gap-2">
+          <span class={['hid-dot', { 'is-off': !d?.hid_connected }]}></span>
+          <span class="font-semibold" style:color={d?.hid_connected ? '#9be4d9' : '#fff2e8'}>
+            {d?.hid_connected ? 'Подключено' : 'Нет связи'}
+          </span>
+        </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">Экран LCD (MI_00)</div>
-        <span class={d?.lcd_connected ? 'badge badge-ok' : 'badge badge-warn'}>
-          {d?.lcd_connected ? 'Подключено' : 'Нет связи'}
-        </span>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Экран LCD (MI_00)</div>
+        <div class="flex items-center gap-2">
+          <span class={['hid-dot', { 'is-warn': !d?.lcd_connected }]}></span>
+          <span class="font-semibold" style:color={d?.lcd_connected ? '#9be4d9' : '#febc90'}>
+            {d?.lcd_connected ? 'Подключено' : 'Нет связи'}
+          </span>
+        </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">Активный процесс</div>
-        <div class="font-[var(--font-mono)] text-[12px] truncate">{d?.active_process ?? '—'}</div>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Активный процесс</div>
+        <div class="mono text-[12px] truncate">{d?.active_process ?? '—'}</div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">Профиль / слой</div>
-        <div class="font-medium truncate">
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Профиль / слой</div>
+        <div class="font-semibold truncate">
           {d ? `${d.profile_name} · ${d.layer_name}` : '—'}
         </div>
       </div>
     </div>
 
-    <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-[var(--border-subtle)] text-[11.5px]">
-      <span class={d?.led_on ? 'badge badge-accent' : 'badge badge-muted'}>
+    <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-[rgba(130,88,62,0.35)] text-[11.5px]">
+      <span class={d?.led_on ? 'badge badge-ok' : 'badge badge-muted'}>
         LED: {d ? (d.led_on ? 'Вкл' : 'Выкл') : '—'}
       </span>
       <span class={d?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}>R-LOCK</span>
-      <span class={d?.lock_translation ? 'badge badge-warn' : 'badge badge-muted'}>T-LOCK</span>
+      <span class={d?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}>T-LOCK</span>
       <span class={d?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}>DOM</span>
-      <span class="badge badge-muted tabular-nums">
+      <span class="badge badge-muted mono">
         Silent PWM: {d ? `${Math.round(d.soft_brightness * 100)}%` : '—'}
       </span>
       <span class="badge badge-muted">Режим: {d?.idle_phase ?? '—'}</span>
@@ -97,22 +107,22 @@
 
   <!-- 6DoF live bipolar bars -->
   <section class="panel p-4 space-y-2.5">
-    <h3 class="text-[14px] font-semibold">Отклонение осей 6DoF</h3>
+    <div class="section-head">Отклонение осей 6DoF</div>
     {#each AXES as axis, idx}
       {@const val = d?.last_axes[idx] ?? 0}
       {@const pct = Math.min(50, Math.abs(val) * 50)}
       <div class="grid grid-cols-[44px_1fr_64px] items-center gap-3">
-        <span class="font-[var(--font-mono)] text-[12px] font-semibold text-[var(--accent)]">{axis}</span>
-        <div class="relative h-3.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-subtle)] overflow-hidden">
-          <div class="absolute inset-y-0 left-1/2 w-px bg-[var(--border-strong)]"></div>
+        <span class="mono text-[12px] font-bold text-[#eccf68]">{axis}</span>
+        <div class="relative h-3.5 rounded-full bg-[#0c0704] border border-[rgba(130,88,62,0.42)] overflow-hidden">
+          <div class="absolute inset-y-0 left-1/2 w-px bg-[rgba(236,207,104,0.45)]"></div>
           <div
             class="absolute inset-y-0 rounded-full transition-[width,left] duration-75"
             style:left={val >= 0 ? '50%' : `${50 - pct}%`}
             style:width={`${pct}%`}
-            style:background={idx < 3 ? 'var(--accent)' : '#818cf8'}
+            style:background={idx < 3 ? '#eccf68' : '#4ea89b'}
           ></div>
         </div>
-        <span class="text-right font-[var(--font-mono)] text-[12px] tabular-nums text-[var(--text-secondary)]">
+        <span class="text-right mono text-[12px] text-[var(--text-secondary)]">
           {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)}
         </span>
       </div>
@@ -121,23 +131,23 @@
 
   <!-- Pressed buttons & config path -->
   <section class="panel p-4 space-y-2.5">
-    <div class="flex items-center justify-between">
-      <h3 class="text-[14px] font-semibold">Нажатые кнопки</h3>
-      <span class="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+    <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
+      <h3 class="serif text-[16px] font-bold text-[#eccf68]">Нажатые кнопки</h3>
+      <span class="mono text-[11.5px] text-[var(--text-muted)]">
         {d?.pressed_buttons.length ?? 0} активных
       </span>
     </div>
     {#if d && d.pressed_buttons.length > 0}
       <div class="flex flex-wrap gap-1.5">
         {#each d.pressed_buttons as btn}
-          <span class="badge badge-accent font-[var(--font-mono)]">{btn}</span>
+          <span class="badge badge-accent mono">{btn}</span>
         {/each}
       </div>
     {:else}
       <p class="text-[12px] text-[var(--text-muted)]">Нажмите любую кнопку на SpaceMouse, чтобы увидеть её ID.</p>
     {/if}
-    <div class="pt-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
-      Конфиг: <code class="font-[var(--font-mono)] text-[var(--text-secondary)]">{store.configPath || '—'}</code>
+    <div class="pt-2 border-t border-[rgba(130,88,62,0.3)] text-[11.5px] text-[var(--text-muted)]">
+      Конфиг: <code class="mono text-[var(--text-secondary)]">{store.configPath || '—'}</code>
     </div>
   </section>
 </div>

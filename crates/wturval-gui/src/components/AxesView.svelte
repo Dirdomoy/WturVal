@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BrassToggle from './BrassToggle.svelte';
   import { store } from '../lib/store.svelte';
   import type { OutputMode } from '../lib/types';
 
@@ -77,17 +78,16 @@
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 class="text-[16px] font-semibold">Профиль и вывод 6DoF</h2>
+          <h2 class="serif text-[18px] font-bold text-[#eccf68]">Секстант 6DoF · {profile.name}</h2>
           <p class="text-[12px] text-[var(--text-secondary)]">
-            Автопереключение по имени исполняемого файла активного окна
+            Автопереключение профиля по имени исполняемого файла активного окна
           </p>
         </div>
         <div class="seg-group">
           {#each [['native3d', 'Native 3D'], ['emulate2d', '2D-эмуляция'], ['disabled', 'Выключено']] as [mode, title]}
             <button
               type="button"
-              class="seg-btn"
-              class:active={profile.output_mode === mode}
+              class={['seg-btn', { active: profile.output_mode === mode }]}
               onclick={() => (profile.output_mode = mode as OutputMode)}
             >
               {title}
@@ -116,10 +116,10 @@
             <div class="flex flex-wrap gap-1.5 mt-2">
               {#each profile.process_names as proc, idx}
                 <span class="badge badge-muted gap-1.5">
-                  <span class="font-[var(--font-mono)] font-normal">{proc}</span>
+                  <span class="mono font-normal">{proc}</span>
                   <button
                     type="button"
-                    class="text-[var(--text-muted)] hover:text-[var(--danger)]"
+                    class="text-[var(--text-muted)] hover:text-[#ffb299]"
                     aria-label={`Удалить ${proc}`}
                     onclick={() => removeProcess(idx)}
                   >
@@ -135,7 +135,7 @@
           <label class="field-label" for="udp-port">UDP-порт (пусто = авто)</label>
           <input
             id="udp-port"
-            class="field tabular-nums"
+            class="field mono"
             type="number"
             min="1024"
             max="65535"
@@ -155,34 +155,29 @@
     <div class="grid grid-cols-1 lg:grid-cols-[312px_1fr] gap-4">
       <section class="panel p-4 flex flex-col gap-2">
         <div class="flex items-center justify-between">
-          <h3 class="text-[14px] font-semibold">Кривая отклика</h3>
-          <span class="text-[11px] text-[var(--text-muted)] tabular-nums">
+          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Кривая отклика</h3>
+          <span class="mono text-[11px] text-[#9be4d9]">
             Вход: {Math.round(liveMag * 100)}%
           </span>
         </div>
         <div class="panel-inset p-1 flex items-center justify-center">
           <svg viewBox="0 0 280 156" class="w-full h-auto" role="img" aria-label="График кривой отклика 6DoF">
-            <!-- Axes box -->
-            <rect x="24" y="14" width="232" height="128" fill="none" stroke="#252c39" stroke-width="1" />
-            <!-- Deadzone band -->
-            <rect x="24" y="14" width={dzWidthPx} height="128" fill="rgba(245, 158, 11, 0.12)" />
-            <!-- Linear reference -->
-            <line x1="24" y1="142" x2="256" y2="14" stroke="#2f3747" stroke-dasharray="3 3" stroke-width="1" />
-            <!-- Active response curve -->
-            <path d={curvePath} fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" />
-            <!-- Live input dot -->
+            <rect x="24" y="14" width="232" height="128" fill="none" stroke="rgba(130, 88, 62, 0.42)" stroke-width="1" />
+            <rect x="24" y="14" width={dzWidthPx} height="128" fill="rgba(147, 43, 53, 0.24)" />
+            <line x1="24" y1="142" x2="256" y2="14" stroke="rgba(254, 188, 144, 0.28)" stroke-dasharray="3 3" stroke-width="1" />
+            <path d={curvePath} fill="none" stroke="#eccf68" stroke-width="2.2" stroke-linecap="round" />
             {#if liveMag > 0.005}
               <circle
                 cx={24 + liveMag * 232}
                 cy={142 - evalCurve(liveMag) * 128}
-                r="4.2"
-                fill="#22c55e"
-                stroke="#0b1410"
+                r="4.5"
+                fill="#4ea89b"
+                stroke="#0c0704"
                 stroke-width="1.2"
               />
             {/if}
-            <text x="24" y="153" fill="#64748b" font-size="9">0</text>
-            <text x="256" y="153" text-anchor="end" fill="#64748b" font-size="9">100%</text>
+            <text x="24" y="153" fill="#988068" font-size="9">0</text>
+            <text x="256" y="153" text-anchor="end" fill="#988068" font-size="9">100%</text>
           </svg>
         </div>
         <p class="text-[11px] text-[var(--text-muted)]">
@@ -190,12 +185,12 @@
         </p>
       </section>
 
-      <section class="panel p-4 space-y-3.5">
+      <section class="panel p-4 space-y-4">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <div class="flex justify-between text-[12px] mb-1">
               <span class="text-[var(--text-secondary)]">Общая скорость</span>
-              <span class="tabular-nums font-medium">{profile.axis.global_speed.toFixed(2)}×</span>
+              <span class="mono text-[#eccf68]">{profile.axis.global_speed.toFixed(2)}×</span>
             </div>
             <input
               type="range"
@@ -211,7 +206,7 @@
           <div>
             <div class="flex justify-between text-[12px] mb-1">
               <span class="text-[var(--text-secondary)]">Мёртвая зона</span>
-              <span class="tabular-nums font-medium">{Math.round(profile.axis.deadzone * 100)}%</span>
+              <span class="mono text-[#febc90]">{Math.round(profile.axis.deadzone * 100)}%</span>
             </div>
             <input
               type="range"
@@ -228,16 +223,14 @@
           <div class="seg-group">
             <button
               type="button"
-              class="seg-btn"
-              class:active={profile.axis.curve.type === 'linear'}
+              class={['seg-btn', { active: profile.axis.curve.type === 'linear' }]}
               onclick={() => (profile.axis.curve = { type: 'linear' })}
             >
               Линейная
             </button>
             <button
               type="button"
-              class="seg-btn"
-              class:active={profile.axis.curve.type === 'exponential'}
+              class={['seg-btn', { active: profile.axis.curve.type === 'exponential' }]}
               onclick={() => (profile.axis.curve = { type: 'exponential', power: 1.5 })}
             >
               Экспонента
@@ -248,7 +241,7 @@
             <div class="flex-1 min-w-[160px]">
               <div class="flex justify-between text-[12px] mb-1">
                 <span class="text-[var(--text-secondary)]">Степень (Power)</span>
-                <span class="tabular-nums font-medium">{profile.axis.curve.power.toFixed(2)}</span>
+                <span class="mono">{profile.axis.curve.power.toFixed(2)}</span>
               </div>
               <input
                 type="range"
@@ -262,42 +255,42 @@
           {/if}
         </div>
 
-        <div class="flex flex-wrap gap-5 pt-2 border-t border-[var(--border-subtle)] text-[12.5px]">
-          <label class="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              bind:checked={profile.axis.lock_rotation}
-              onchange={() => store.schedulePreview(60)}
-            />
-            <span>Блок вращения (R-LOCK)</span>
-          </label>
-          <label class="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              bind:checked={profile.axis.lock_translation}
-              onchange={() => store.schedulePreview(60)}
-            />
-            <span>Блок перемещения (T-LOCK)</span>
-          </label>
-          <label class="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              bind:checked={profile.axis.dominant_axis}
-              onchange={() => store.schedulePreview(60)}
-            />
-            <span>Доминантная ось (DOM)</span>
-          </label>
+        <div class="flex flex-wrap gap-6 pt-3 border-t border-[rgba(130,88,62,0.35)]">
+          <BrassToggle
+            checked={profile.axis.lock_rotation}
+            label="R-LOCK"
+            ontoggle={(next) => {
+              profile.axis.lock_rotation = next;
+              store.schedulePreview(60);
+            }}
+          />
+          <BrassToggle
+            checked={profile.axis.lock_translation}
+            label="T-LOCK"
+            ontoggle={(next) => {
+              profile.axis.lock_translation = next;
+              store.schedulePreview(60);
+            }}
+          />
+          <BrassToggle
+            checked={profile.axis.dominant_axis}
+            label="DOM Axis"
+            ontoggle={(next) => {
+              profile.axis.dominant_axis = next;
+              store.schedulePreview(60);
+            }}
+          />
         </div>
       </section>
     </div>
 
     <!-- Per-axis sensitivity and inversion -->
     <section class="panel p-4">
-      <h3 class="text-[14px] font-semibold mb-3">Чувствительность и инверсия по осям</h3>
-      <div class="divide-y divide-[var(--border-subtle)]">
+      <div class="section-head mb-2">Чувствительность и инверсия по осям</div>
+      <div class="divide-y divide-[rgba(130,88,62,0.28)]">
         {#each AXIS_LABELS as [code, desc], idx}
           <div class="py-2.5 grid grid-cols-[54px_150px_1fr_56px_94px] items-center gap-3">
-            <span class="font-[var(--font-mono)] text-[12.5px] font-semibold text-[var(--accent)]">{code}</span>
+            <span class="mono text-[12.5px] font-bold text-[#eccf68]">{code}</span>
             <span class="text-[12px] text-[var(--text-secondary)]">{desc}</span>
             <input
               type="range"
@@ -306,7 +299,7 @@
               step="0.05"
               bind:value={profile.axis.sensitivity[idx]}
             />
-            <span class="text-[12px] text-right tabular-nums">
+            <span class="mono text-[12px] text-right">
               {profile.axis.sensitivity[idx].toFixed(2)}×
             </span>
             <label class="flex items-center justify-end gap-2 cursor-pointer text-[12px] text-[var(--text-secondary)]">

@@ -1,78 +1,214 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import ActionEditor from './ActionEditor.svelte';
+  import LcdSeaPreview from './LcdSeaPreview.svelte';
   import { store } from '../lib/store.svelte';
   import type { Action } from '../lib/types';
 
-  interface KeyRect {
+  interface KeyItem {
     id: string;
+    idx: string;
     label: string;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
     sub?: string;
+    cls?: string;
+    span2?: boolean;
   }
 
-  // Exact top-down geometric schematic of all 31 SpaceMouse Enterprise keys
-  const KEYS: KeyRect[] = [
-    // Function row 1..6 (above puck)
-    { id: 'key1', label: '1', x: 76, y: 122, w: 48, h: 30 },
-    { id: 'key2', label: '2', x: 130, y: 122, w: 48, h: 30 },
-    { id: 'key3', label: '3', x: 184, y: 122, w: 48, h: 30 },
-    { id: 'key4', label: '4', x: 268, y: 122, w: 48, h: 30 },
-    { id: 'key5', label: '5', x: 322, y: 122, w: 48, h: 30 },
-    { id: 'key6', label: '6', x: 376, y: 122, w: 48, h: 30 },
-    // Function row 7..12
-    { id: 'key7', label: '7', x: 76, y: 158, w: 48, h: 30 },
-    { id: 'key8', label: '8', x: 130, y: 158, w: 48, h: 30 },
-    { id: 'key9', label: '9', x: 184, y: 158, w: 48, h: 30 },
-    { id: 'key10', label: '10', x: 268, y: 158, w: 48, h: 30 },
-    { id: 'key11', label: '11', x: 322, y: 158, w: 48, h: 30 },
-    { id: 'key12', label: '12', x: 376, y: 158, w: 48, h: 30 },
-
-    // Left modifier cluster (9 keys)
-    { id: 'menu', label: 'MENU', x: 36, y: 204, w: 46, h: 30 },
-    { id: 'esc', label: 'ESC', x: 88, y: 204, w: 46, h: 30 },
-    { id: 'alt', label: 'ALT', x: 36, y: 242, w: 46, h: 34 },
-    { id: 'delete', label: 'DEL', x: 88, y: 242, w: 46, h: 34 },
-    { id: 'shift', label: 'SHIFT', x: 36, y: 284, w: 46, h: 34 },
-    { id: 'tab', label: 'TAB', x: 88, y: 284, w: 46, h: 34 },
-    { id: 'ctrl', label: 'CTRL', x: 36, y: 326, w: 46, h: 34 },
-    { id: 'enter', label: 'ENT', x: 88, y: 326, w: 46, h: 34 },
-    { id: 'space', label: 'SPACE', x: 36, y: 368, w: 98, h: 30 },
-
-    // Right view cluster (10 keys)
-    { id: 'fit', label: 'FIT', x: 366, y: 204, w: 46, h: 30 },
-    { id: 'lock', label: 'LOCK', x: 418, y: 204, w: 46, h: 30 },
-    { id: 'v1', label: 'V1', x: 366, y: 242, w: 46, h: 30 },
-    { id: 'top', label: 'TOP', sub: 'BOT', x: 418, y: 242, w: 46, h: 30 },
-    { id: 'v2', label: 'V2', x: 366, y: 279, w: 46, h: 30 },
-    { id: 'front', label: 'FRT', sub: 'BCK', x: 418, y: 279, w: 46, h: 30 },
-    { id: 'v3', label: 'V3', x: 366, y: 316, w: 46, h: 30 },
-    { id: 'right', label: 'RGT', sub: 'LFT', x: 418, y: 316, w: 46, h: 30 },
-    { id: 'roll', label: 'R+90', sub: 'R-90', x: 366, y: 353, w: 46, h: 34 },
-    { id: 'iso1', label: 'ISO1', sub: 'ISO2', x: 418, y: 353, w: 46, h: 34 },
+  const LEFT_TOP: KeyItem[] = [
+    { id: 'menu', idx: '13', label: 'MENU' },
+    { id: 'esc', idx: '14', label: 'ESC' },
+    { id: 'alt', idx: '15', label: 'ALT' },
+    { id: 'delete', idx: '16', label: 'DEL' },
+  ];
+  const LEFT_SHIFT_ROW: KeyItem[] = [
+    { id: 'shift', idx: '17', label: 'SHIFT' },
+    { id: 'tab', idx: '18', label: 'TAB' },
+  ];
+  const LEFT_BOT: KeyItem[] = [
+    { id: 'ctrl', idx: '19', label: 'CTRL' },
+    { id: 'enter', idx: '20', label: 'ENT' },
+    { id: 'space', idx: '21', label: 'SPACE', span2: true },
+  ];
+  const RIGHT_KEYS: KeyItem[] = [
+    { id: 'fit', idx: '22', label: 'FIT', cls: 'kc-brass' },
+    { id: 'lock', idx: '23', label: 'LOCK', cls: 'kc-wax' },
+    { id: 'v1', idx: '24', label: 'V1', cls: 'kc-patina' },
+    { id: 'top', idx: '25', label: 'TOP', sub: 'BOT' },
+    { id: 'v2', idx: '26', label: 'V2', cls: 'kc-patina' },
+    { id: 'front', idx: '27', label: 'FRT', sub: 'BCK' },
+    { id: 'v3', idx: '28', label: 'V3', cls: 'kc-patina' },
+    { id: 'right', idx: '29', label: 'RGT', sub: 'LFT' },
+    { id: 'roll', idx: '30', label: 'R+90', sub: 'R-90' },
+    { id: 'iso1', idx: '31', label: 'ISO1', sub: 'ISO2' },
   ];
 
-  const ACCENT_PRESETS = ['#3B82F6', '#06B6D4', '#10B981', '#F59E0B', '#F97316', '#EF4444', '#8B5CF6', '#EC4899', '#64748B'];
+  const ACCENT_PRESETS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#3B82F6', '#06B6D4', '#10B981', '#64748B'];
 
-  const layer = $derived(store.activeLayer);
-  const selectedMeta = $derived(store.selectedButton);
-  const pressedSet = $derived(new Set(store.daemon?.pressed_buttons ?? []));
-  const puckTransform = $derived.by(() => {
-    const a = store.daemon?.last_axes;
-    const tx = (a?.[0] ?? 0) * 14;
-    const ty = (a?.[1] ?? 0) * 14;
-    const tz = a?.[2] ?? 0;
-    const rz = a?.[5] ?? 0;
-    const scale = 1 - tz * 0.07;
-    const rot = rz * 24;
-    return `translate(${250 + tx} ${296 + ty}) rotate(${rot}) scale(${scale})`;
+  const COMPASS_TICKS = Array.from({ length: 72 }, (_, i) => {
+    const a = (i * 5 * Math.PI) / 180;
+    const maj = i % 6 === 0;
+    const r1 = maj ? 90 : 95;
+    return {
+      x1: (120 + Math.sin(a) * r1).toFixed(1),
+      y1: (120 - Math.cos(a) * r1).toFixed(1),
+      x2: (120 + Math.sin(a) * 102).toFixed(1),
+      y2: (120 - Math.cos(a) * 102).toFixed(1),
+      maj,
+    };
   });
 
-  function isBound(btnId: string): boolean {
-    const b = layer?.bindings[btnId];
-    return Boolean((b?.short && b.short.type !== 'none') || (b?.long && b.long.type !== 'none'));
+  const SPOKES = Array.from({ length: 8 }, (_, i) => i * 45);
+
+  const layer = $derived(store.activeLayer);
+  const profile = $derived(store.activeProfile);
+  const cfg = $derived(store.config);
+  const selectedMeta = $derived(store.selectedButton);
+  const pressedSet = $derived(new Set(store.daemon?.pressed_buttons ?? []));
+  const activeCell = $derived(
+    layer && selectedMeta && selectedMeta.function_index !== null
+      ? layer.lcd_cells[selectedMeta.function_index] ?? null
+      : null,
+  );
+  const activeCellIdx = $derived(selectedMeta?.function_index ?? null);
+
+  // Live spring-physics helm & needle driven by SpaceMouse 6DoF axes or drag/wheel
+  let wheelAngle = $state(0);
+  let needleAngle = $state(0);
+  let needleVel = 0;
+  let helmDx = $state(0);
+  let helmDy = $state(0);
+  let targetAngle = 0;
+  let targetDx = 0;
+  let targetDy = 0;
+  let dragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let rafId: number | null = null;
+
+  function stepPhysics(): void {
+    needleVel = (needleVel + (targetAngle - needleAngle) * 0.12) * 0.77;
+    needleAngle += needleVel;
+    helmDx += (targetDx - helmDx) * 0.25;
+    helmDy += (targetDy - helmDy) * 0.25;
+    wheelAngle += (targetAngle - wheelAngle) * 0.28;
+
+    const settled =
+      Math.abs(targetAngle - needleAngle) < 0.08 &&
+      Math.abs(needleVel) < 0.05 &&
+      Math.abs(targetDx - helmDx) < 0.05 &&
+      Math.abs(targetDy - helmDy) < 0.05 &&
+      Math.abs(targetAngle - wheelAngle) < 0.08;
+
+    if (!settled) {
+      rafId = requestAnimationFrame(stepPhysics);
+    } else {
+      rafId = null;
+    }
+  }
+
+  function kickPhysics(): void {
+    if (rafId === null) {
+      rafId = requestAnimationFrame(stepPhysics);
+    }
+  }
+
+  $effect(() => {
+    const a = store.daemon?.last_axes;
+    if (!dragging && a) {
+      targetDx = a[0] * 14;
+      targetDy = a[1] * 14; // +Ty pulls back toward user (+Y in SVG)
+      targetAngle = a[5] * 36;
+      kickPhysics();
+    }
+  });
+
+  onDestroy(() => {
+    if (rafId !== null) cancelAnimationFrame(rafId);
+  });
+
+  function onWheelDown(e: PointerEvent): void {
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+  }
+
+  function onWheelMove(e: PointerEvent): void {
+    if (!dragging) return;
+    targetDx = Math.max(-14, Math.min(14, (e.clientX - dragStartX) * 0.18));
+    targetDy = Math.max(-14, Math.min(14, (e.clientY - dragStartY) * 0.18));
+    targetAngle = Math.max(-65, Math.min(65, (e.clientX - dragStartX) * 0.55));
+    kickPhysics();
+  }
+
+  function onWheelUp(): void {
+    if (!dragging) return;
+    dragging = false;
+    targetDx = 0;
+    targetDy = 0;
+    targetAngle = 0;
+    kickPhysics();
+  }
+
+  function onWheelScroll(e: WheelEvent): void {
+    e.preventDefault();
+    targetAngle = Math.max(-75, Math.min(75, targetAngle + e.deltaY * 0.12));
+    kickPhysics();
+  }
+
+  function keyLabelFor(idx: number): string {
+    const raw = layer?.lcd_cells[idx]?.label?.trim();
+    return raw && raw.length > 0 ? raw : String(idx + 1);
+  }
+
+  function isShortKey(label: string, span2?: boolean): boolean {
+    return !span2 && label.length <= 4;
+  }
+
+  function displayMetaLabel(id: string): string {
+    if (id.startsWith('key')) {
+      const idx = Number(id.slice(3)) - 1;
+      return keyLabelFor(idx);
+    }
+    const found = [...LEFT_TOP, ...LEFT_SHIFT_ROW, ...LEFT_BOT, ...RIGHT_KEYS].find((k) => k.id === id);
+    return found?.label ?? id.toUpperCase();
+  }
+
+  function inspectorShapeText(): string {
+    if (!selectedMeta) return '—';
+    const lbl = displayMetaLabel(selectedMeta.id);
+    if (selectedMeta.id === 'space') return 'Прямоугольник (широкий компакт)';
+    return isShortKey(lbl, false) ? 'Цилиндр (≤4 букв)' : 'Прямоугольник (компакт)';
+  }
+
+  function formatActionSummary(action: Action | null | undefined): string {
+    if (!action || action.type === 'none') return 'Не назначено';
+    switch (action.type) {
+      case 'key':
+        return action.key;
+      case 'combo':
+        return action.keys.join('+');
+      case 'macro':
+        return `Макрос (${action.steps.length} шагов)`;
+      case 'mouse_click':
+        return `Мышь: ${action.button}`;
+      case 'next_layer':
+        return 'Следующий слой';
+      case 'switch_layer':
+        return `Слой ${action.index + 1}`;
+      case 'toggle_lock_rotation':
+        return 'R-LOCK';
+      case 'toggle_lock_translation':
+        return 'T-LOCK';
+      case 'toggle_dominant_axis':
+        return 'DOM Axis';
+      case 'toggle_led':
+        return 'Toggle LED';
+      case 'cycle_speed':
+        return 'Cycle Speed';
+      case 'open_config':
+        return 'Open GUI';
+    }
   }
 
   function updateBinding(slot: 'short' | 'long', action: Action | null): void {
@@ -94,179 +230,250 @@
   }
 </script>
 
-<div class="grid grid-cols-[minmax(380px,1.15fr)_minmax(320px,0.85fr)] gap-4 h-full min-h-0">
-  <!-- Device SVG schematic -->
-  <section class="panel p-4 flex flex-col min-h-0">
-    <div class="flex items-center justify-between mb-3">
-      <div>
-        <h2 class="text-[16px] font-semibold">Схема кнопок</h2>
-        <p class="text-[12px] text-[var(--text-secondary)]">
-          Нажмите на любую из 31 кнопок для настройки Short / Long Press
-        </p>
-      </div>
-      {#if pressedSet.size > 0}
-        <span class="badge badge-accent tabular-nums">Нажато: {pressedSet.size}</span>
-      {/if}
-    </div>
-
-    <div class="flex-1 flex items-center justify-center min-h-0 overflow-hidden">
-      <svg
-        viewBox="0 0 500 448"
-        class="w-full h-full max-h-[540px] select-none"
-        role="img"
-        aria-label="Схема кнопок 3Dconnexion SpaceMouse Enterprise"
+{#snippet keyButton(id: string, idx: string, label: string, sub?: string, cls?: string, accent?: string | null, span2?: boolean)}
+  {@const short = isShortKey(label, span2)}
+  {@const rectSingle = !span2 && !short}
+  {@const selected = selectedMeta?.id === id}
+  {@const pressed = pressedSet.has(id)}
+  <div class={['key-wrap', { 'is-short': short, 'is-rect-single': rectSingle, 'span-2': span2 }]}>
+    <div class="key-socket">
+      <button
+        type="button"
+        class={['keycap', cls ?? '', { selected, pressed }]}
+        aria-label={`Кнопка ${label}`}
+        onclick={() => (store.selectedButtonId = id)}
       >
-        <!-- Device chassis silhouette -->
-        <path
-          d="M 68 24 C 68 12, 82 6, 98 6 L 402 6 C 418 6, 432 12, 432 24 L 478 214 C 486 248, 488 332, 476 388 C 468 422, 444 438, 412 440 L 88 440 C 56 438, 32 422, 24 388 C 12 332, 14 248, 22 214 Z"
-          fill="#14171d"
-          stroke="#2d3442"
-          stroke-width="1.5"
-        />
-
-        <!-- LCD viewport cutout -->
-        <rect x="76" y="28" width="348" height="82" rx="6" fill="#090b0f" stroke="#2c3342" stroke-width="1" />
-        {#if store.lcdPreviewUrl}
-          <image
-            href={store.lcdPreviewUrl}
-            x="78"
-            y="30"
-            width="344"
-            height="78"
-            preserveAspectRatio="xMidYMid meet"
-          />
-        {:else}
-          <text x="250" y="73" text-anchor="middle" fill="#64748b" font-size="11">
-            LCD 640×150
-          </text>
-        {/if}
-
-        <!-- Center 6DoF puck well -->
-        <circle cx="250" cy="296" r="88" fill="#0f1218" stroke="#2a3140" stroke-width="1.5" />
-        <!-- LED ring -->
-        <circle
-          cx="250"
-          cy="296"
-          r="66"
-          fill="none"
-          stroke={store.daemon?.led_on === false ? '#283040' : '#38bdf8'}
-          stroke-width="4"
-          opacity={store.daemon?.led_on === false ? 0.5 : 0.85}
-        />
-        <!-- Movable puck cap -->
-        <g transform={puckTransform}>
-          <circle cx="0" cy="0" r="56" fill="#1e2430" stroke="#3b4457" stroke-width="1.5" />
-          <circle cx="0" cy="0" r="46" fill="#171c25" stroke="#2a3140" stroke-width="1" />
-          <line x1="0" y1="-44" x2="0" y2="-35" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" opacity="0.85" />
-          <text x="0" y="4" text-anchor="middle" fill="#7c8aa0" font-size="10.5" font-weight="600">
-            6DoF
-          </text>
-        </g>
-
-        <!-- All 31 interactive keys -->
-        {#each KEYS as key}
-          {@const selected = selectedMeta?.id === key.id}
-          {@const pressed = pressedSet.has(key.id)}
-          {@const bound = isBound(key.id)}
-          {@const accentDot = layer && key.id.startsWith('key') ? layer.lcd_cells[Number(key.id.slice(3)) - 1]?.accent : null}
-          <g
-            role="button"
-            tabindex="0"
-            aria-label={`Кнопка ${key.label}`}
-            class="cursor-pointer outline-none"
-            onclick={() => (store.selectedButtonId = key.id)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                store.selectedButtonId = key.id;
-              }
-            }}
-          >
-            <rect
-              x={key.x}
-              y={key.y}
-              width={key.w}
-              height={key.h}
-              rx="5"
-              fill={pressed ? '#0ea5e9' : selected ? '#233246' : '#1b2029'}
-              stroke={pressed ? '#7dd3fc' : selected ? '#38bdf8' : bound ? '#4b5c78' : '#2c3444'}
-              stroke-width={selected || pressed ? 1.8 : 1}
-            />
-            {#if accentDot}
-              <rect
-                x={key.x + 6}
-                y={key.y + 3}
-                width={key.w - 12}
-                height="2.5"
-                rx="1"
-                fill={accentDot}
-              />
-            {/if}
-            <text
-              x={key.x + key.w / 2}
-              y={key.sub ? key.y + key.h / 2 - 1 : key.y + key.h / 2 + 4}
-              text-anchor="middle"
-              fill={pressed ? '#08121a' : selected ? '#eef2f7' : '#cbd5e1'}
-              font-size={key.label.length >= 5 ? 9.5 : 10.5}
-              font-weight="600"
-            >
-              {key.label}
-            </text>
-            {#if key.sub}
-              <text
-                x={key.x + key.w / 2}
-                y={key.y + key.h / 2 + 9.5}
-                text-anchor="middle"
-                fill={pressed ? '#082f49' : '#727f92'}
-                font-size="8"
-                font-weight="500"
-              >
-                {key.sub}
-              </text>
-            {/if}
-            {#if bound && !key.id.startsWith('key')}
-              <circle cx={key.x + key.w - 6} cy={key.y + 6} r="2.2" fill="#38bdf8" />
-            {/if}
-          </g>
-        {/each}
-      </svg>
+        <span class="key-dish">
+          {#if accent}
+            <span class="enamel-strip" style:background={accent}></span>
+          {/if}
+          <span class="key-idx mono">{idx}</span>
+          {#if id === 'lock'}
+            <span class="led-slit" aria-hidden="true"></span>
+          {/if}
+          <span class="key-lbl">{label}</span>
+          {#if sub}
+            <span class="key-sub">{sub}</span>
+          {/if}
+          {#if id === 'fit'}
+            <span class="homing-dot" aria-hidden="true"></span>
+          {/if}
+        </span>
+      </button>
     </div>
+  </div>
+{/snippet}
+
+<div class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_272px] gap-4 h-full min-h-0">
+  <!-- Center deck: LCD + 31 tactile keys + 8-spoke helm over parchment compass -->
+  <section class="panel p-4 flex flex-col gap-3 min-h-0 overflow-y-auto">
+    {#if cfg && layer && profile}
+      {#if cfg.lcd.theme === 'admiralty'}
+        <LcdSeaPreview
+          cells={layer.lcd_cells}
+          profileName={profile.name}
+          layerName={layer.name}
+          layerIndex={store.layerIdx}
+          layerCount={profile.layers.length}
+          waveFps={cfg.lcd.wave_fps ?? 5}
+          cellNumPx={cfg.lcd.cell_num_px ?? 13}
+          speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
+          selectedKeyId={selectedMeta?.id ?? null}
+          steerAngle={wheelAngle}
+          onselect={(cellIdx) => (store.selectedButtonId = `key${cellIdx + 1}`)}
+        />
+      {:else}
+        <div class="lcd-frame flex items-center justify-center">
+          {#if store.lcdPreviewUrl}
+            <img
+              src={store.lcdPreviewUrl}
+              alt="Превью встроенного экрана 640 на 150"
+              class="w-full max-w-[640px] rounded"
+              style="aspect-ratio: 640 / 150;"
+            />
+          {:else}
+            <span class="mono text-[12px] text-[var(--text-muted)] py-8">LCD 640×150</span>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- Function keys 1..6 and 7..12 -->
+      <div class="lcd-keys-row">
+        {#each layer.lcd_cells.slice(0, 6) as cell, i}
+          {@render keyButton(`key${i + 1}`, String(i + 1).padStart(2, '0'), keyLabelFor(i), undefined, '', cell.accent ?? '#ECCF68', false)}
+        {/each}
+      </div>
+      <div class="lcd-keys-row">
+        {#each layer.lcd_cells.slice(6, 12) as cell, i}
+          {@render keyButton(`key${i + 7}`, String(i + 7).padStart(2, '0'), keyLabelFor(i + 6), undefined, '', cell.accent ?? '#ECCF68', false)}
+        {/each}
+      </div>
+
+      <!-- Lower deck: Left bank · 8-spoke helm & compass · Right bank -->
+      <div class="deck-lower">
+        <div class="bank-left">
+          {#each LEFT_TOP as k}
+            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+          {/each}
+          <div class="shift-row">
+            {#each LEFT_SHIFT_ROW as k}
+              {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+            {/each}
+          </div>
+          {#each LEFT_BOT as k}
+            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, k.span2)}
+          {/each}
+        </div>
+
+        <div class="flex flex-col items-center gap-1.5">
+          <svg
+            viewBox="0 0 240 240"
+            class="wheel-svg"
+            role="img"
+            aria-label="8-спицевый штурвал поверх компаса"
+            onpointerdown={onWheelDown}
+            onpointermove={onWheelMove}
+            onpointerup={onWheelUp}
+            onpointercancel={onWheelUp}
+            onwheel={onWheelScroll}
+          >
+            <defs>
+              <radialGradient id="compassDepth" cx="32%" cy="22%" r="74%">
+                <stop offset="0%" stop-color="rgba(255,248,228,0.22)" />
+                <stop offset="38%" stop-color="rgba(255,246,220,0.03)" />
+                <stop offset="72%" stop-color="rgba(24,13,6,0.16)" />
+                <stop offset="100%" stop-color="rgba(12,6,2,0.42)" />
+              </radialGradient>
+              <linearGradient id="compassBottomShade" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="45%" stop-color="rgba(0,0,0,0)" />
+                <stop offset="100%" stop-color="rgba(18,10,4,0.34)" />
+              </linearGradient>
+              <filter id="nSh" x="-25%" y="-25%" width="150%" height="150%">
+                <feDropShadow dx="1" dy="2.5" stdDeviation="2" flood-color="#000" flood-opacity="0.52" />
+              </filter>
+            </defs>
+
+            <circle cx="120" cy="120" r="108" fill="#efe0c2" stroke="#eccf68" stroke-width="2.6" />
+            <circle cx="120" cy="120" r="100" fill="none" stroke="rgba(63,43,29,0.34)" stroke-width="1" />
+            <g>
+              {#each COMPASS_TICKS as t}
+                <line
+                  x1={t.x1}
+                  y1={t.y1}
+                  x2={t.x2}
+                  y2={t.y2}
+                  stroke={t.maj ? '#2b1b11' : 'rgba(63,43,29,0.45)'}
+                  stroke-width={t.maj ? 1.3 : 0.7}
+                />
+              {/each}
+            </g>
+            <g class="serif" fill="#2b1b11" font-size="13" font-weight="bold" text-anchor="middle">
+              <text x="120" y="36">N</text>
+              <text x="206" y="124">E</text>
+              <text x="120" y="212">S</text>
+              <text x="34" y="124">W</text>
+            </g>
+
+            <g filter="url(#nSh)" transform={`rotate(${(needleAngle * 0.65).toFixed(1)} 120 120)`}>
+              <polygon points="120,44 126,120 120,120" fill="#b83440" />
+              <polygon points="120,44 114,120 120,120" fill="#7c1d26" />
+              <polygon points="120,196 114,120 120,120" fill="#6b5039" />
+              <polygon points="120,196 126,120 120,120" fill="#3a281a" />
+              <polygon points="196,120 120,125 120,120" fill="#eccf68" />
+              <polygon points="196,120 120,115 120,120" fill="#9c7a2c" />
+              <polygon points="44,120 120,115 120,120" fill="#eccf68" />
+              <polygon points="44,120 120,125 120,120" fill="#9c7a2c" />
+            </g>
+
+            <circle cx="120" cy="120" r="106.5" fill="url(#compassDepth)" pointer-events="none" />
+            <circle cx="120" cy="120" r="106.5" fill="url(#compassBottomShade)" pointer-events="none" />
+
+            <g transform={`translate(${helmDx.toFixed(1)} ${helmDy.toFixed(1)}) rotate(${wheelAngle.toFixed(1)} 120 120)`}>
+              {#each SPOKES as deg}
+                <g transform={`rotate(${deg} 120 120)`}>
+                  <rect x="116.8" y="28" width="6.4" height="76" rx="2" fill="#5d3a23" />
+                  <rect x="115.6" y="48" width="8.8" height="4" rx="1" fill="#eccf68" />
+                </g>
+              {/each}
+              <circle cx="120" cy="120" r="62" fill="none" stroke="#2b1b11" stroke-width="12" />
+              <circle cx="120" cy="120" r="62" fill="none" stroke="#eccf68" stroke-width="2" stroke-dasharray="14 6" />
+              <circle cx="120" cy="24" r="4.5" fill="#932b35" stroke="#eccf68" stroke-width="1.4" />
+              <circle cx="120" cy="120" r="15" fill="#1e140e" stroke="#eccf68" stroke-width="1.8" />
+              <circle cx="120" cy="120" r="4.5" fill="#eccf68" />
+            </g>
+          </svg>
+
+          <div class="mono text-[12px] text-[#eccf68] flex gap-4">
+            <span>Tx <b>{Math.round(helmDx * 24)}</b></span>
+            <span>Ty <b>{Math.round(helmDy * 24)}</b></span>
+            <span>Rz <b>{Math.round(wheelAngle)}°</b></span>
+          </div>
+        </div>
+
+        <div class="bank-right">
+          {#each RIGHT_KEYS as k}
+            {@render keyButton(k.id, k.idx, k.label, k.sub, k.cls, null, false)}
+          {/each}
+        </div>
+      </div>
+    {/if}
   </section>
 
-  <!-- Right inspector -->
-  <section class="panel p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
+  <!-- Right inspector: Инспектор клавиши -->
+  <aside class="panel p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
+    <div class="section-head">Инспектор клавиши</div>
+
     {#if selectedMeta && layer}
-      <div class="flex items-start justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
-        <div>
-          <h3 class="text-[16px] font-semibold">
-            {selectedMeta.function_index !== null ? `Клавиша ${selectedMeta.name}` : selectedMeta.name}
-          </h3>
-          <p class="text-[11.5px] text-[var(--text-secondary)]">
-            ID: <code class="font-[var(--font-mono)] text-[var(--text-primary)]">{selectedMeta.id}</code>
-            {#if selectedMeta.long_press_label}
-              · Аппаратное удержание: {selectedMeta.long_press_label}
-            {/if}
-          </p>
+      <div class="flex justify-center py-1">
+        <div class="key-socket" style="width: auto;">
+          <div
+            class="keycap kc-brass pointer-events-none min-w-[96px]"
+            style:border-radius={isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space') ? '999px' : '5px'}
+          >
+            <span
+              class="key-dish min-h-[52px] items-center justify-center"
+              style:border-radius={isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space') ? '999px' : '4px'}
+            >
+              <span class="mono text-[10px] opacity-70">{selectedMeta.id}</span>
+              <span class="serif text-[17px] font-bold">{displayMetaLabel(selectedMeta.id)}</span>
+            </span>
+          </div>
         </div>
-        {#if pressedSet.has(selectedMeta.id)}
-          <span class="badge badge-ok">Нажата</span>
-        {/if}
       </div>
 
-      {#if selectedMeta.function_index !== null}
-        {@const cellIdx = selectedMeta.function_index}
-        {@const cell = layer.lcd_cells[cellIdx]}
-        <div class="panel-inset p-3 space-y-2.5">
-          <div class="text-[12px] font-semibold">Подпись на экране LCD</div>
+      <div class="text-[12px] space-y-2">
+        <div>
+          <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Форма</div>
+          <div class="mono text-[#4ea89b]">{inspectorShapeText()}</div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
           <div>
-            <label class="field-label" for="btn-lcd-label">Текст ячейки {cellIdx + 1}</label>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Short</div>
+            <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#eccf68] truncate">
+              {formatActionSummary(layer.bindings[selectedMeta.id]?.short)}
+            </div>
+          </div>
+          <div>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Long</div>
+            <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#ccb598] truncate">
+              {formatActionSummary(layer.bindings[selectedMeta.id]?.long)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {#if activeCellIdx !== null && activeCell}
+        <div class="panel-inset p-3 space-y-2.5">
+          <div class="text-[12px] font-semibold text-[#febc90]">Подпись на экране LCD</div>
+          <div>
+            <label class="field-label" for="btn-lcd-label">Текст ячейки {activeCellIdx + 1}</label>
             <input
               id="btn-lcd-label"
               class="field"
               type="text"
               maxlength="16"
-              value={cell?.label ?? ''}
-              oninput={(e) => updateCell(cellIdx, { label: (e.currentTarget as HTMLInputElement).value })}
+              value={activeCell.label}
+              oninput={(e) => updateCell(activeCellIdx, { label: (e.currentTarget as HTMLInputElement).value })}
             />
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
@@ -275,9 +482,9 @@
                 type="button"
                 class="w-5 h-5 rounded-full border transition-transform hover:scale-110"
                 style:background={color}
-                style:border-color={cell?.accent === color ? '#ffffff' : 'transparent'}
+                style:border-color={activeCell.accent?.toUpperCase() === color ? '#fff3e8' : 'transparent'}
                 aria-label={`Цвет ${color}`}
-                onclick={() => updateCell(cellIdx, { accent: color })}
+                onclick={() => updateCell(activeCellIdx, { accent: color })}
               ></button>
             {/each}
           </div>
@@ -300,5 +507,5 @@
         onchange={(next) => updateBinding('long', next)}
       />
     {/if}
-  </section>
+  </aside>
 </div>

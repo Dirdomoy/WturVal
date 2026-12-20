@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 use wturval_core::buttons::{ButtonActionEvent, ButtonTracker};
-use wturval_core::config::{Action, AppConfig, OutputMode};
+use wturval_core::config::{Action, AppConfig, LcdTheme, OutputMode};
 use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
 use wturval_core::hid::{HidController, HidEvent};
 use wturval_core::lcd::{image_to_bgr565_stretched, LcdDevice};
 use wturval_core::lcd_render::{
-    cells_from_layer, hud_status_from_profile, render_grid_with_cfg, render_text_widget,
+    cells_from_layer, hud_status_from_profile, render_grid_with_cfg_at, render_text_widget,
     WidgetLine,
 };
 use wturval_core::pipeline::{AxisPipeline, AxisValues};
@@ -153,7 +153,7 @@ impl DaemonState {
         }
     }
 
-    fn render_current_lcd(&self) -> Result<Vec<u16>> {
+    fn render_current_lcd(&self, wave_phase: f32) -> Result<Vec<u16>> {
         match &self.display_override {
             DisplayOverride::TextWidget { title, lines } => {
                 render_text_widget(title, lines, self.soft_brightness)
@@ -170,7 +170,13 @@ impl DaemonState {
                 status.dominant_axis = eff.dominant_axis;
                 status.speed_label = format!("{:.1}x", eff.global_speed);
                 let cells = cells_from_layer(layer);
-                render_grid_with_cfg(&status, &cells, &self.cfg.lcd, self.soft_brightness)
+                render_grid_with_cfg_at(
+                    &status,
+                    &cells,
+                    &self.cfg.lcd,
+                    self.soft_brightness,
+                    wave_phase,
+                )
             }
         }
     }
@@ -218,6 +224,7 @@ fn apply_lcd_frame(
     hid: Option<&HidController>,
     lcd: &mut Option<LcdDevice>,
     sleeping: bool,
+    wave_phase: f32,
 ) {
     if let Some(h) = hid {
         let _ = h.set_lcd_brightness(state.hw_backlight_percent(sleeping));
@@ -237,7 +244,7 @@ fn apply_lcd_frame(
         *lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
     }
     if let Some(ref dev) = lcd {
-        if let Ok(bmp) = state.render_current_lcd() {
+        if let Ok(bmp) = state.render_current_lcd(wave_phase) {
             if dev.send_bitmap(&bmp).is_err() {
                 *lcd = None;
             }
@@ -251,6 +258,7 @@ fn handle_action(
     input: &InputEmulator,
     hid: Option<&HidController>,
     lcd: &mut Option<LcdDevice>,
+    wave_phase: f32,
 ) {
     match action {
         Action::None => {}
@@ -258,33 +266,33 @@ fn handle_action(
             let len = state.profile_mut_and_layer().0.layers.len().max(1);
             state.layer_idx = (state.layer_idx + 1) % len;
             state.display_override = DisplayOverride::None;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::SwitchLayer { index } => {
             let len = state.profile_mut_and_layer().0.layers.len().max(1);
             state.layer_idx = (*index).min(len - 1);
             state.display_override = DisplayOverride::None;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::ToggleLockRotation => {
             state.lock_rotation = !state.lock_rotation;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::ToggleLockTranslation => {
             state.lock_translation = !state.lock_translation;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::ToggleDominantAxis => {
             state.dominant_axis = !state.dominant_axis;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::ToggleLed => {
             state.led_on = !state.led_on;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::CycleSpeed => {
             state.speed_step = (state.speed_step + 1) % 4;
-            apply_lcd_frame(state, hid, lcd, false);
+            apply_lcd_frame(state, hid, lcd, false, wave_phase);
         }
         Action::OpenConfig => {
             tray::launch_configurator_or_config(&state.config_path);
@@ -350,6 +358,8 @@ fn run_daemon_loop(
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
+    let mut wave_phase = 0.0f32;
+    let mut last_wave_tick = Instant::now();
     let mut media_player: Option<MediaPlayer> = None;
 
     println!(
@@ -366,7 +376,7 @@ fn run_daemon_loop(
             if let Ok(h) = HidController::open(&SPACEMOUSE_ENTERPRISE) {
                 println!("[HID] Connected.");
                 lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
-                apply_lcd_frame(&state, Some(&h), &mut lcd, false);
+                apply_lcd_frame(&state, Some(&h), &mut lcd, false, wave_phase);
                 hid = Some(h);
             }
         }
@@ -377,12 +387,12 @@ fn run_daemon_loop(
                 IpcCommand::ShowTextWidget { title, lines } => {
                     media_player = None;
                     state.display_override = DisplayOverride::TextWidget { title, lines };
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                 }
                 IpcCommand::ClearWidget => {
                     media_player = None;
                     state.display_override = DisplayOverride::None;
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                 }
                 IpcCommand::ReloadConfig => {
                     if let Ok(new_cfg) = AppConfig::load_or_create(&state.config_path) {
@@ -399,25 +409,25 @@ fn run_daemon_loop(
                         state.cfg = new_cfg;
                         state.switch_profile_for_process(state.active_process.as_deref().map(|s| s.to_string()).as_deref());
                         if media_player.is_none() {
-                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                         }
                     }
                 }
                 IpcCommand::ToggleLed => {
                     state.led_on = !state.led_on;
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                 }
                 IpcCommand::NextLayer => {
                     media_player = None;
                     let len = state.profile_mut_and_layer().0.layers.len().max(1);
                     state.layer_idx = (state.layer_idx + 1) % len;
                     state.display_override = DisplayOverride::None;
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                 }
                 IpcCommand::SetSoftBrightness(val) => {
                     state.soft_brightness = val.clamp(0.05, 1.0);
                     if media_player.is_none() {
-                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                     }
                 }
                 IpcCommand::Shutdown => {
@@ -438,7 +448,7 @@ fn run_daemon_loop(
                     if matches!(state.display_override, DisplayOverride::None)
                         && idle_mgr.phase() == IdlePhase::Active
                     {
-                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                        apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                     }
                 }
             }
@@ -508,7 +518,7 @@ fn run_daemon_loop(
                             if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
                                 state.display_override = DisplayOverride::None;
                             }
-                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                            apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                         }
 
                         let actions = {
@@ -535,7 +545,7 @@ fn run_daemon_loop(
                                 }
                             };
                             if let Some(a) = bound {
-                                handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                                handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd, wave_phase);
                             }
                         }
                     }
@@ -564,7 +574,7 @@ fn run_daemon_loop(
                     layer.bindings.get(&b).and_then(|bind| bind.long.clone())
                 };
                 if let Some(a) = bound {
-                    handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd);
+                    handle_action(&a, &mut state, &input, hid.as_ref(), &mut lcd, wave_phase);
                 }
             }
         }
@@ -582,12 +592,12 @@ fn run_daemon_loop(
                         eprintln!("[LCD] Failed to open animated screensaver: {}", path.display());
                     }
                 } else {
-                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false);
+                    apply_lcd_frame(&state, hid.as_ref(), &mut lcd, false, wave_phase);
                 }
             }
             IdleTransition::EnterSleep { .. } => {
                 media_player = None;
-                apply_lcd_frame(&state, hid.as_ref(), &mut lcd, true);
+                apply_lcd_frame(&state, hid.as_ref(), &mut lcd, true, wave_phase);
             }
             IdleTransition::WakeUp | IdleTransition::None => {}
         }
@@ -599,6 +609,28 @@ fn run_daemon_loop(
                         lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
                     }
                     if let Some(ref dev) = lcd {
+                        if dev.send_bitmap(&bmp).is_err() {
+                            lcd = None;
+                        }
+                    }
+                }
+            }
+        } else if hid.is_some()
+            && idle_mgr.phase() == IdlePhase::Active
+            && matches!(state.display_override, DisplayOverride::None)
+            && state.cfg.lcd.theme == LcdTheme::Admiralty
+            && state.cfg.lcd.wave_fps > 0
+        {
+            let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
+            let interval = Duration::from_millis(1000 / (fps as u64));
+            if last_wave_tick.elapsed() >= interval {
+                last_wave_tick = Instant::now();
+                wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
+                if lcd.is_none() {
+                    lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
+                }
+                if let Some(ref dev) = lcd {
+                    if let Ok(bmp) = state.render_current_lcd(wave_phase) {
                         if dev.send_bitmap(&bmp).is_err() {
                             lcd = None;
                         }

@@ -26,6 +26,14 @@ pub enum LcdStatusPosition {
     Top,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LcdTheme {
+    #[default]
+    Admiralty,
+    Classic,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LcdConfig {
@@ -41,9 +49,13 @@ pub struct LcdConfig {
     pub idle_turn_off_led: bool,
     /// Position of the profile/layer/status strip relative to the 2x6 key grid.
     pub status_position: LcdStatusPosition,
+    /// Visual theme for the built-in 640x150 LCD grid.
+    pub theme: LcdTheme,
+    /// Animated Gerstner wave frame rate for the Admiralty theme (0 = static, 1..=12 FPS).
+    pub wave_fps: u8,
     /// Base font size (px) for key labels on the 640x150 LCD.
     pub cell_label_px: f32,
-    /// Font size (px) for key numbers 1..12 on the 640x150 LCD.
+    /// Font size (px) for key numbers 1..12 on the 640x150 LCD (0 = hide buoy dot).
     pub cell_num_px: f32,
 }
 
@@ -56,6 +68,8 @@ impl Default for LcdConfig {
             idle_sleep_secs: 600,
             idle_turn_off_led: true,
             status_position: LcdStatusPosition::BottomLeft,
+            theme: LcdTheme::Admiralty,
+            wave_fps: 5,
             cell_label_px: 18.0,
             cell_num_px: 13.0,
         }
@@ -230,18 +244,18 @@ impl AppConfig {
             layers: vec![LayerConfig {
                 name: "2D / System".to_string(),
                 lcd_cells: vec![
-                    cell("Copy", "#3B82F6"),
-                    cell("Paste", "#3B82F6"),
-                    cell("Undo", "#F59E0B"),
-                    cell("Redo", "#F59E0B"),
-                    cell("Mute", "#EF4444"),
-                    cell("Play", "#10B981"),
-                    cell("Back", "#64748B"),
-                    cell("Fwd", "#64748B"),
-                    cell("Tab -", "#6366F1"),
-                    cell("Tab +", "#6366F1"),
-                    cell("LED", "#06B6D4"),
-                    cell("Layer", "#8B5CF6"),
+                    cell("Copy", "#ECCF68"),
+                    cell("Paste", "#ECCF68"),
+                    cell("Undo", "#FEBC90"),
+                    cell("Redo", "#FEBC90"),
+                    cell("Mute", "#932B35"),
+                    cell("Play", "#4EA89B"),
+                    cell("Back", "#4EA89B"),
+                    cell("Fwd", "#4EA89B"),
+                    cell("Tab -", "#ECCF68"),
+                    cell("Tab +", "#ECCF68"),
+                    cell("LED", "#4EA89B"),
+                    cell("Layer", "#ECCF68"),
                 ],
                 bindings: {
                     let mut b = base_bindings();
@@ -274,18 +288,18 @@ impl AppConfig {
                 LayerConfig {
                     name: "Modeling".to_string(),
                     lcd_cells: vec![
-                        cell("Extrude", "#3B82F6"),
-                        cell("Fillet", "#3B82F6"),
-                        cell("Boolean", "#06B6D4"),
-                        cell("Offset", "#10B981"),
-                        cell("Join", "#10B981"),
-                        cell("Slice", "#F59E0B"),
-                        cell("Hide", "#64748B"),
-                        cell("Isolate", "#64748B"),
-                        cell("Mirror", "#8B5CF6"),
-                        cell("Array", "#8B5CF6"),
-                        cell("X-Ray", "#EC4899"),
-                        cell("Speed", "#EAB308"),
+                        cell("Extrude", "#ECCF68"),
+                        cell("Fillet", "#ECCF68"),
+                        cell("Boolean", "#4EA89B"),
+                        cell("Offset", "#4EA89B"),
+                        cell("Join", "#4EA89B"),
+                        cell("Slice", "#FEBC90"),
+                        cell("Hide", "#FEBC90"),
+                        cell("Isolate", "#FEBC90"),
+                        cell("Mirror", "#ECCF68"),
+                        cell("Array", "#ECCF68"),
+                        cell("X-Ray", "#932B35"),
+                        cell("Speed", "#ECCF68"),
                     ],
                     bindings: {
                         let mut b = base_bindings();
@@ -302,18 +316,18 @@ impl AppConfig {
                 LayerConfig {
                     name: "Views & Sys".to_string(),
                     lcd_cells: vec![
-                        cell("Ortho", "#06B6D4"),
-                        cell("Grid", "#64748B"),
-                        cell("Snap", "#10B981"),
-                        cell("Undo", "#F59E0B"),
-                        cell("Redo", "#F59E0B"),
-                        cell("Save", "#3B82F6"),
-                        cell("Lock R", "#EF4444"),
-                        cell("Lock T", "#EF4444"),
-                        cell("Dom Ax", "#8B5CF6"),
-                        cell("Speed", "#EAB308"),
-                        cell("LED", "#06B6D4"),
-                        cell("Layer", "#6366F1"),
+                        cell("Ortho", "#4EA89B"),
+                        cell("Grid", "#FEBC90"),
+                        cell("Snap", "#4EA89B"),
+                        cell("Undo", "#FEBC90"),
+                        cell("Redo", "#FEBC90"),
+                        cell("Save", "#ECCF68"),
+                        cell("Lock R", "#932B35"),
+                        cell("Lock T", "#932B35"),
+                        cell("Dom Ax", "#ECCF68"),
+                        cell("Speed", "#ECCF68"),
+                        cell("LED", "#4EA89B"),
+                        cell("Layer", "#ECCF68"),
                     ],
                     bindings: base_bindings(),
                 },
@@ -329,18 +343,18 @@ impl AppConfig {
             layers: vec![LayerConfig {
                 name: "Sculpt".to_string(),
                 lcd_cells: vec![
-                    cell("Clay", "#F97316"),
-                    cell("Move", "#3B82F6"),
-                    cell("Smooth", "#06B6D4"),
-                    cell("Crease", "#EF4444"),
-                    cell("Inflate", "#10B981"),
-                    cell("Mask", "#8B5CF6"),
-                    cell("Sym", "#EAB308"),
-                    cell("Wire", "#64748B"),
-                    cell("Voxel", "#EC4899"),
-                    cell("Solo", "#6366F1"),
-                    cell("Undo", "#F59E0B"),
-                    cell("Redo", "#F59E0B"),
+                    cell("Clay", "#FEBC90"),
+                    cell("Move", "#ECCF68"),
+                    cell("Smooth", "#4EA89B"),
+                    cell("Crease", "#932B35"),
+                    cell("Inflate", "#4EA89B"),
+                    cell("Mask", "#ECCF68"),
+                    cell("Sym", "#ECCF68"),
+                    cell("Wire", "#FEBC90"),
+                    cell("Voxel", "#932B35"),
+                    cell("Solo", "#4EA89B"),
+                    cell("Undo", "#FEBC90"),
+                    cell("Redo", "#FEBC90"),
                 ],
                 bindings: base_bindings(),
             }],
@@ -355,18 +369,18 @@ impl AppConfig {
             layers: vec![LayerConfig {
                 name: "Viewport".to_string(),
                 lcd_cells: vec![
-                    cell("Edit", "#F97316"),
-                    cell("Wire", "#06B6D4"),
-                    cell("X-Ray", "#8B5CF6"),
-                    cell("Grab", "#3B82F6"),
-                    cell("Rotate", "#10B981"),
-                    cell("Scale", "#EAB308"),
-                    cell("Local", "#64748B"),
-                    cell("Cursor", "#EC4899"),
-                    cell("Overlay", "#6366F1"),
-                    cell("Undo", "#F59E0B"),
-                    cell("Redo", "#F59E0B"),
-                    cell("Render", "#EF4444"),
+                    cell("Edit", "#FEBC90"),
+                    cell("Wire", "#4EA89B"),
+                    cell("X-Ray", "#932B35"),
+                    cell("Grab", "#ECCF68"),
+                    cell("Rotate", "#4EA89B"),
+                    cell("Scale", "#ECCF68"),
+                    cell("Local", "#FEBC90"),
+                    cell("Cursor", "#932B35"),
+                    cell("Overlay", "#4EA89B"),
+                    cell("Undo", "#FEBC90"),
+                    cell("Redo", "#FEBC90"),
+                    cell("Render", "#932B35"),
                 ],
                 bindings: base_bindings(),
             }],
@@ -385,18 +399,18 @@ impl AppConfig {
             layers: vec![LayerConfig {
                 name: "3D Editor".to_string(),
                 lcd_cells: vec![
-                    cell("Select", "#3B82F6"),
-                    cell("Move", "#10B981"),
-                    cell("Rotate", "#F59E0B"),
-                    cell("Scale", "#EC4899"),
-                    cell("Local", "#64748B"),
-                    cell("Snap", "#06B6D4"),
-                    cell("Run", "#10B981"),
-                    cell("Scene", "#8B5CF6"),
-                    cell("Focus", "#6366F1"),
-                    cell("Undo", "#F59E0B"),
-                    cell("Save", "#3B82F6"),
-                    cell("Speed", "#EAB308"),
+                    cell("Select", "#ECCF68"),
+                    cell("Move", "#4EA89B"),
+                    cell("Rotate", "#FEBC90"),
+                    cell("Scale", "#ECCF68"),
+                    cell("Local", "#FEBC90"),
+                    cell("Snap", "#4EA89B"),
+                    cell("Run", "#4EA89B"),
+                    cell("Scene", "#ECCF68"),
+                    cell("Focus", "#ECCF68"),
+                    cell("Undo", "#FEBC90"),
+                    cell("Save", "#4EA89B"),
+                    cell("Speed", "#ECCF68"),
                 ],
                 bindings: base_bindings(),
             }],

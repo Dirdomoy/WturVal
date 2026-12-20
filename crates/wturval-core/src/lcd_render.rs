@@ -6,7 +6,7 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
-use crate::config::{LayerConfig, LcdConfig, LcdStatusPosition, ProfileConfig};
+use crate::config::{LayerConfig, LcdConfig, LcdStatusPosition, LcdTheme, ProfileConfig};
 use crate::lcd::{scale_rgb_to_bgr565, LCD_HEIGHT, LCD_WIDTH};
 
 #[derive(Debug, Clone)]
@@ -245,6 +245,466 @@ fn render_grid_pixmap(
     cells: &[CellView; 12],
     lcd_cfg: &LcdConfig,
 ) -> Result<Pixmap> {
+    render_grid_pixmap_at(status, cells, lcd_cfg, 0.0)
+}
+
+fn fill_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
+    if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
+        let mut paint = Paint::default();
+        paint.set_color(color);
+        paint.anti_alias = true;
+        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// Fast integer darkening of an existing pixel buffer inside a rounded capsule
+/// `(x, y, w, h, r)` with a soft outer feather halo (`feather_px`).
+fn darken_capsule_halo(
+    pixmap: &mut Pixmap,
+    rect: [f32; 4],
+    r: f32,
+    feather_px: f32,
+    inner_mul_256: i32,
+) {
+    let [x, y, w, h] = rect;
+    let x0 = ((x - feather_px).floor() as i32).max(0);
+    let y0 = ((y - feather_px).floor() as i32).max(0);
+    let x1 = ((x + w + feather_px).ceil() as i32).min(LCD_WIDTH as i32);
+    let y1 = ((y + h + feather_px).ceil() as i32).min(LCD_HEIGHT as i32);
+
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    let hx = (w * 0.5 - r).max(0.0);
+    let hy = (h * 0.5 - r).max(0.0);
+    let feather = feather_px.max(1.0);
+    let data = pixmap.data_mut();
+
+    for py in y0..y1 {
+        let fy = (py as f32 + 0.5 - cy).abs() - hy;
+        let qy = fy.max(0.0);
+        let row_off = (py as usize) * LCD_WIDTH;
+        for px in x0..x1 {
+            let fx = (px as f32 + 0.5 - cx).abs() - hx;
+            let qx = fx.max(0.0);
+            let outside = (qx * qx + qy * qy).sqrt();
+            let inside = fx.max(fy).min(0.0);
+            let sdf = outside + inside - r;
+            if sdf >= feather {
+                continue;
+            }
+            let mul = if sdf <= 0.0 {
+                inner_mul_256
+            } else {
+                let t = sdf / feather;
+                let smooth = t * t * (3.0 - 2.0 * t);
+                inner_mul_256 + ((256 - inner_mul_256) as f32 * smooth).round() as i32
+            };
+            let idx = (row_off + (px as usize)) * 4;
+            data[idx] = ((data[idx] as i32 * mul) >> 8) as u8;
+            data[idx + 1] = ((data[idx + 1] as i32 * mul) >> 8) as u8;
+            data[idx + 2] = ((data[idx + 2] as i32 * mul) >> 8) as u8;
+        }
+    }
+}
+
+/// Renders 3-layer trochoidal/Gerstner parallax waves with 4x4 Bayer dithering
+/// on a 320x75 logical grid (2x2 blocks on 640x150) over `#0C0704`.
+fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
+    const BAYER: [[u8; 4]; 4] = [
+        [0, 8, 2, 10],
+        [12, 4, 14, 6],
+        [3, 11, 1, 9],
+        [15, 7, 13, 5],
+    ];
+    struct WaveLayer {
+        base_y: f32,
+        amp: f32,
+        freq: f32,
+        speed: f32,
+        phase_off: f32,
+        crest: [u8; 3],
+        body: [u8; 3],
+        fade: f32,
+    }
+
+    let gw = LCD_WIDTH / 2; // 320
+    let gh = LCD_HEIGHT / 2; // 75
+    let gh_f = gh as f32;
+    let freq_scale = 200.0 / (gw as f32);
+
+    let layers = [
+        WaveLayer {
+            base_y: gh_f * 0.32,
+            amp: gh_f * 0.085,
+            freq: 0.055 * freq_scale,
+            speed: 0.45,
+            phase_off: 0.0,
+            crest: [158, 126, 66],
+            body: [63, 43, 29],
+            fade: gh_f * 0.24,
+        },
+        WaveLayer {
+            base_y: gh_f * 0.49,
+            amp: gh_f * 0.105,
+            freq: 0.072 * freq_scale,
+            speed: 0.72,
+            phase_off: 2.1,
+            crest: [78, 168, 155],
+            body: [98, 66, 45],
+            fade: gh_f * 0.26,
+        },
+        WaveLayer {
+            base_y: gh_f * 0.65,
+            amp: gh_f * 0.095,
+            freq: 0.088 * freq_scale,
+            speed: 1.02,
+            phase_off: 4.3,
+            crest: [212, 182, 96],
+            body: [76, 51, 34],
+            fade: gh_f * 0.22,
+        },
+    ];
+
+    // Background #0C0704 blended with wave opacity ~0.56 (143/256)
+    const BG: [i32; 3] = [12, 7, 4];
+    const OP: i32 = 143;
+    const INV_OP: i32 = 256 - OP;
+
+    let max_y = (gh_f * 0.90).floor() as usize;
+    let mut grid = vec![[12u8, 7u8, 4u8]; gw * gh];
+
+    for layer in &layers {
+        let mv = wave_phase * layer.speed;
+        for x in 0..gw {
+            let ph = (x as f32) * layer.freq - mv + layer.phase_off;
+            let profile = ph.sin()
+                + 0.32 * (2.0 * ph - 0.6).sin()
+                + 0.16 * (ph * 0.52 + 1.3).sin();
+            let crest_y = layer.base_y - layer.amp * profile;
+            let y_start = (crest_y.floor() as i32).max(0) as usize;
+            let y_end = ((crest_y + layer.fade).ceil() as usize).min(max_y);
+            for y in y_start..y_end {
+                let dy = (y as f32) - crest_y;
+                if dy < 0.0 {
+                    continue;
+                }
+                let b_val = BAYER[y & 3][x & 3];
+                let idx = y * gw + x;
+                if dy < 1.35 {
+                    if b_val < 13 {
+                        grid[idx] = layer.crest;
+                    }
+                } else if (1.0 - dy / layer.fade) > ((b_val as f32) + 0.5) / 16.0 {
+                    let boost = if dy < 3.2 { 1.18f32 } else { 1.0f32 };
+                    grid[idx] = [
+                        ((layer.body[0] as f32) * boost).round().min(255.0) as u8,
+                        ((layer.body[1] as f32) * boost).round().min(255.0) as u8,
+                        ((layer.body[2] as f32) * boost).round().min(255.0) as u8,
+                    ];
+                }
+            }
+        }
+    }
+
+    let data = pixmap.data_mut();
+    for gy in 0..gh {
+        let py0 = gy * 2;
+        let row0 = py0 * LCD_WIDTH;
+        let row1 = (py0 + 1) * LCD_WIDTH;
+        for gx in 0..gw {
+            let src = grid[gy * gw + gx];
+            let r = ((BG[0] * INV_OP + (src[0] as i32) * OP) >> 8) as u8;
+            let g = ((BG[1] * INV_OP + (src[1] as i32) * OP) >> 8) as u8;
+            let b = ((BG[2] * INV_OP + (src[2] as i32) * OP) >> 8) as u8;
+            let px0 = gx * 2;
+            for off in [row0 + px0, row0 + px0 + 1, row1 + px0, row1 + px0 + 1] {
+                let i = off * 4;
+                data[i] = r;
+                data[i + 1] = g;
+                data[i + 2] = b;
+                data[i + 3] = 255;
+            }
+        }
+    }
+}
+
+fn render_admiralty_pixmap(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    wave_phase: f32,
+) -> Result<Pixmap> {
+    let mut pixmap = Pixmap::new(LCD_WIDTH as u32, LCD_HEIGHT as u32)
+        .context("failed to allocate 640x150 pixmap")?;
+    pixmap.fill(Color::from_rgba8(12, 7, 4, 255));
+    draw_admiralty_waves(&mut pixmap, wave_phase);
+
+    let font_bytes = load_system_font_bytes();
+    let font = font_bytes
+        .as_deref()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
+
+    let card_w = 97.0f32;
+    let card_h = 55.0f32;
+    let col_gap = 6.0f32;
+    let row_gap = 6.0f32;
+    let left_x0 = 8.0f32;
+    let right_x0 = 329.0f32;
+    let (top_y0, bar_y, sep_y) = match lcd_cfg.status_position {
+        LcdStatusPosition::Top => (30.0f32, 0.0f32, 25.0f32),
+        LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => (4.0f32, 125.0f32, 125.0f32),
+    };
+
+    let show_buoy = lcd_cfg.cell_num_px >= 1.0;
+    let num_px = lcd_cfg.cell_num_px.clamp(6.0, 18.0);
+    let buoy_d = if show_buoy {
+        (num_px * 1.65).clamp(14.0, 28.0)
+    } else {
+        0.0
+    };
+    let base_label_px = lcd_cfg.cell_label_px.clamp(10.0, 24.0);
+
+    for (idx, cell) in cells.iter().enumerate() {
+        let row = idx / 6;
+        let col = idx % 6;
+        let x = if col < 3 {
+            left_x0 + (col as f32) * (card_w + col_gap)
+        } else {
+            right_x0 + ((col - 3) as f32) * (card_w + col_gap)
+        };
+        let y = top_y0 + (row as f32) * (card_h + row_gap);
+        let [ar, ag, ab] = cell.accent_rgb;
+
+        let pad_l = 4.0f32;
+        let pad_r = 10.0f32;
+        let gap = if show_buoy && !cell.label.is_empty() {
+            6.0
+        } else {
+            0.0
+        };
+        let avail_text_w = (card_w - pad_l - pad_r - buoy_d - gap).max(20.0);
+        let mut font_px = base_label_px;
+        if !cell.label.is_empty() && measure_text_width(font.as_ref(), &cell.label, font_px) > avail_text_w {
+            font_px = (base_label_px - 3.5).max(10.0);
+            if measure_text_width(font.as_ref(), &cell.label, font_px) > avail_text_w {
+                font_px = (font_px - 2.5).max(10.0);
+            }
+        }
+        let text_w = if cell.label.is_empty() {
+            0.0
+        } else {
+            measure_text_width(font.as_ref(), &cell.label, font_px).min(avail_text_w)
+        };
+
+        let pill_w = (pad_l + buoy_d + gap + text_w + pad_r).min(card_w);
+        let pill_h = (buoy_d.max(font_px + 4.0) + 8.0).clamp(24.0, 38.0);
+        let pill_x = x + 1.0;
+        let pill_y = y + (card_h - pill_h) * 0.5;
+        let pill_r = pill_h * 0.5;
+
+        // Soft feathered integer halo darkening over the waves
+        darken_capsule_halo(&mut pixmap, [pill_x, pill_y, pill_w, pill_h], pill_r, 6.0, 72);
+
+        if cell.active {
+            fill_rounded_rect(
+                &mut pixmap,
+                pill_x,
+                pill_y,
+                pill_w,
+                pill_h,
+                pill_r,
+                Color::from_rgba8(ar, ag, ab, 72),
+            );
+        }
+
+        // Subtle waterline fading from accent color below the buoy pill
+        let wl_y = (pill_y + pill_h + 2.0).min(y + card_h - 3.0) as i32;
+        let wl_start = (pill_x + 8.0) as i32;
+        let wl_len = ((pill_w - 12.0).max(8.0)) as i32;
+        for i in 0..wl_len {
+            let fade = 1.0 - (i as f32) / (wl_len as f32);
+            blend_pixel(&mut pixmap, wl_start + i, wl_y, [ar, ag, ab], 0.72 * fade);
+            blend_pixel(&mut pixmap, wl_start + i, wl_y + 1, [ar, ag, ab], 0.35 * fade);
+        }
+
+        let mut cursor_x = pill_x + pad_l;
+        if show_buoy {
+            let b_r = buoy_d * 0.5;
+            let bcx = cursor_x + b_r;
+            let bcy = pill_y + pill_h * 0.5;
+            fill_circle(&mut pixmap, bcx, bcy, b_r, Color::from_rgba8(ar, ag, ab, 255));
+
+            let luma = 0.299 * (ar as f32) + 0.587 * (ag as f32) + 0.114 * (ab as f32);
+            let num_ink = if luma < 120.0 {
+                [255, 243, 232]
+            } else {
+                [20, 13, 9]
+            };
+            let num_str = cell.key_num.to_string();
+            let draw_num_px = num_px.min(buoy_d * 0.68);
+            let nw = measure_text_width(font.as_ref(), &num_str, draw_num_px);
+            draw_text(
+                &mut pixmap,
+                font.as_ref(),
+                &num_str,
+                bcx - nw * 0.5,
+                bcy + draw_num_px * 0.35,
+                draw_num_px,
+                num_ink,
+            );
+            cursor_x += buoy_d + gap;
+        }
+
+        if !cell.label.is_empty() {
+            let label_y = pill_y + pill_h * 0.5 + font_px * 0.34;
+            draw_text(
+                &mut pixmap,
+                font.as_ref(),
+                &cell.label,
+                cursor_x,
+                label_y,
+                font_px,
+                [248, 236, 224],
+            );
+        }
+    }
+
+    // Status bar with dark gradient backdrop protecting parchment text
+    let bar_y_i = bar_y as i32;
+    let bar_h_i = 25i32;
+    for dy in 0..bar_h_i {
+        let py = bar_y_i + dy;
+        if py < 0 || py >= LCD_HEIGHT as i32 {
+            continue;
+        }
+        let t = ((dy as f32) / 16.0).clamp(0.0, 1.0);
+        let alpha = match lcd_cfg.status_position {
+            LcdStatusPosition::Top => 0.92 - 0.52 * ((dy as f32) / (bar_h_i as f32)).clamp(0.0, 1.0),
+            LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => 0.35 + 0.57 * t,
+        };
+        let inv = 1.0 - alpha;
+        let row_off = (py as usize) * LCD_WIDTH;
+        let data = pixmap.data_mut();
+        for px in 0..LCD_WIDTH {
+            let i = (row_off + px) * 4;
+            data[i] = ((data[i] as f32) * inv + 12.0 * alpha).round() as u8;
+            data[i + 1] = ((data[i + 1] as f32) * inv + 7.0 * alpha).round() as u8;
+            data[i + 2] = ((data[i + 2] as f32) * inv + 4.0 * alpha).round() as u8;
+        }
+    }
+    fill_rect(
+        &mut pixmap,
+        0.0,
+        sep_y,
+        LCD_WIDTH as f32,
+        1.0,
+        Color::from_rgba8(236, 207, 104, 72),
+    );
+
+    let title = format!(
+        "{}  •  {} ({}/{})",
+        status.profile_name,
+        status.layer_name,
+        status.layer_index + 1,
+        status.layer_count.max(1)
+    );
+    let title_x = match lcd_cfg.status_position {
+        LcdStatusPosition::BottomCenter => {
+            let w = measure_text_width(font.as_ref(), &title, 14.0);
+            ((LCD_WIDTH as f32) - w) * 0.5
+        }
+        LcdStatusPosition::BottomLeft | LcdStatusPosition::Top => 10.0,
+    };
+    draw_text(
+        &mut pixmap,
+        font.as_ref(),
+        &title,
+        title_x.max(10.0),
+        bar_y + 17.0,
+        14.0,
+        [243, 227, 204], // #F3E3CC parchment
+    );
+
+    // Right-aligned Admiralty status badges
+    let mut rx = (LCD_WIDTH as f32) - 8.0;
+    let badge_y = bar_y + 3.0;
+    let (led_bg, led_fg) = if status.led_on {
+        (Color::from_rgba8(29, 57, 53, 255), [155, 228, 217])
+    } else {
+        (Color::from_rgba8(38, 25, 16, 255), [168, 142, 114])
+    };
+    rx = draw_badge(
+        &mut pixmap,
+        font.as_ref(),
+        rx,
+        badge_y,
+        if status.led_on { "LED" } else { "NO LED" },
+        led_bg,
+        led_fg,
+    );
+    rx = draw_badge(
+        &mut pixmap,
+        font.as_ref(),
+        rx,
+        badge_y,
+        &status.speed_label,
+        Color::from_rgba8(42, 28, 18, 255),
+        [236, 207, 104],
+    );
+    if status.dominant_axis {
+        rx = draw_badge(
+            &mut pixmap,
+            font.as_ref(),
+            rx,
+            badge_y,
+            "DOM",
+            Color::from_rgba8(63, 43, 29, 255),
+            [254, 188, 144],
+        );
+    }
+    if status.lock_translation {
+        rx = draw_badge(
+            &mut pixmap,
+            font.as_ref(),
+            rx,
+            badge_y,
+            "T-LOCK",
+            Color::from_rgba8(147, 43, 53, 255),
+            [255, 242, 232],
+        );
+    }
+    if status.lock_rotation {
+        draw_badge(
+            &mut pixmap,
+            font.as_ref(),
+            rx,
+            badge_y,
+            "R-LOCK",
+            Color::from_rgba8(147, 43, 53, 255),
+            [255, 242, 232],
+        );
+    }
+
+    Ok(pixmap)
+}
+
+fn render_grid_pixmap_at(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    wave_phase: f32,
+) -> Result<Pixmap> {
+    if lcd_cfg.theme == LcdTheme::Admiralty {
+        return render_admiralty_pixmap(status, cells, lcd_cfg, wave_phase);
+    }
+    render_classic_pixmap(status, cells, lcd_cfg)
+}
+
+fn render_classic_pixmap(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+) -> Result<Pixmap> {
     let mut pixmap = Pixmap::new(LCD_WIDTH as u32, LCD_HEIGHT as u32)
         .context("failed to allocate 640x150 pixmap")?;
     pixmap.fill(Color::from_rgba8(0, 0, 0, 255));
@@ -294,16 +754,18 @@ fn render_grid_pixmap(
             Color::from_rgba8(ar, ag, ab, 255),
         );
 
-        let num_str = cell.key_num.to_string();
-        draw_text(
-            &mut pixmap,
-            font.as_ref(),
-            &num_str,
-            x + 6.0,
-            y + 5.0 + num_px,
-            num_px,
-            [195, 204, 220],
-        );
+        if lcd_cfg.cell_num_px >= 1.0 {
+            let num_str = cell.key_num.to_string();
+            draw_text(
+                &mut pixmap,
+                font.as_ref(),
+                &num_str,
+                x + 6.0,
+                y + 5.0 + num_px,
+                num_px,
+                [195, 204, 220],
+            );
+        }
 
         if !cell.label.is_empty() {
             let mut font_px = base_label_px;
@@ -432,6 +894,19 @@ fn render_grid_pixmap(
 }
 
 /// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI using custom layout/font settings
+/// and wave animation phase, converting it to BGR565 with Silent PWM brightness scaling.
+pub fn render_grid_with_cfg_at(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    soft_brightness: f32,
+    wave_phase: f32,
+) -> Result<Vec<u16>> {
+    let pixmap = render_grid_pixmap_at(status, cells, lcd_cfg, wave_phase)?;
+    Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+}
+
+/// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI using custom layout/font settings
 /// and converts it to BGR565 with Silent PWM software brightness scaling applied.
 pub fn render_grid_with_cfg(
     status: &HudStatus,
@@ -439,8 +914,7 @@ pub fn render_grid_with_cfg(
     lcd_cfg: &LcdConfig,
     soft_brightness: f32,
 ) -> Result<Vec<u16>> {
-    let pixmap = render_grid_pixmap(status, cells, lcd_cfg)?;
-    Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+    render_grid_with_cfg_at(status, cells, lcd_cfg, soft_brightness, 0.0)
 }
 
 /// Renders the 640x150 2x6 SpaceMouse Enterprise LCD UI in memory and converts it
@@ -637,6 +1111,36 @@ mod tests {
             let png = render_grid_png(&status, &cells, &lcd_cfg, 0.7).unwrap();
             assert!(png.len() > 100);
             assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        }
+    }
+
+    #[test]
+    fn test_admiralty_and_classic_themes_fit_single_packet() {
+        let cfg = AppConfig::default_starter();
+        let profile = cfg.match_profile(Some("Plasticity.exe"));
+        let status = hud_status_from_profile(profile, 0, true);
+        let cells = cells_from_layer(&profile.layers[0]);
+
+        for (theme, phase, num_px) in [
+            (LcdTheme::Admiralty, 0.0, 13.0),
+            (LcdTheme::Admiralty, 1.5, 13.0),
+            (LcdTheme::Admiralty, 0.0, 0.0),
+            (LcdTheme::Classic, 0.0, 13.0),
+        ] {
+            let lcd_cfg = LcdConfig {
+                theme,
+                cell_num_px: num_px,
+                ..LcdConfig::default()
+            };
+            let bmp = render_grid_with_cfg_at(&status, &cells, &lcd_cfg, 0.5, phase).unwrap();
+            assert_eq!(bmp.len(), LCD_PIXEL_COUNT);
+            let packets = encode_frame_packets(&bmp).unwrap();
+            assert_eq!(
+                packets.len(),
+                1,
+                "theme={theme:?} phase={phase} num_px={num_px} should fit in 1 USB packet"
+            );
+            assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
         }
     }
 }

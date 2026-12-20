@@ -21,12 +21,12 @@ import type {
 } from './types';
 
 function emptyCells(): LcdCellConfig[] {
-  return Array.from({ length: 12 }, () => ({ label: '', accent: '#3B82F6' }));
+  return Array.from({ length: 12 }, () => ({ label: '', accent: '#ECCF68' }));
 }
 
 export function normalizeLayerCells(layer: LayerConfig): void {
   while (layer.lcd_cells.length < 12) {
-    layer.lcd_cells.push({ label: '', accent: '#3B82F6' });
+    layer.lcd_cells.push({ label: '', accent: '#ECCF68' });
   }
   if (layer.lcd_cells.length > 12) {
     layer.lcd_cells.length = 12;

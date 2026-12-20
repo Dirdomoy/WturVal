@@ -53,6 +53,8 @@ const FALLBACK_CONFIG: AppConfig = {
     idle_sleep_secs: 600,
     idle_turn_off_led: true,
     status_position: 'bottom_left',
+    theme: 'admiralty',
+    wave_fps: 5,
     cell_label_px: 18,
     cell_num_px: 13,
   },

@@ -2,6 +2,8 @@ export type OutputMode = 'native3d' | 'emulate2d' | 'disabled';
 
 export type LcdStatusPosition = 'bottom_left' | 'bottom_center' | 'top';
 
+export type LcdTheme = 'admiralty' | 'classic';
+
 export type ResponseCurve =
   | { type: 'linear' }
   | { type: 'exponential'; power: number };
@@ -24,6 +26,8 @@ export interface LcdConfig {
   idle_sleep_secs: number;
   idle_turn_off_led: boolean;
   status_position: LcdStatusPosition;
+  theme: LcdTheme;
+  wave_fps: number;
   cell_label_px: number;
   cell_num_px: number;
 }

@@ -33,9 +33,9 @@
 <div class="space-y-4 overflow-y-auto h-full pr-1">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h2 class="text-[18px] font-semibold">Интеграции с 3D-приложениями</h2>
+      <h2 class="serif text-[20px] font-bold text-[#eccf68]">Интеграции с 3D-приложениями</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Установка локальных мостов без фонового 3DxWare — трафик идёт только по 127.0.0.1
+        Локальные мосты без фонового 3DxWare — трафик идёт только по 127.0.0.1
       </p>
     </div>
     <button type="button" class="btn-secondary" onclick={() => store.refreshIntegrations()}>
@@ -48,8 +48,15 @@
       <section class="panel p-4 space-y-2.5">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="space-y-1 min-w-0 flex-1">
-            <div class="flex items-center gap-2 flex-wrap">
-              <h3 class="text-[15px] font-semibold">{item.name}</h3>
+            <div class="flex items-center gap-2.5 flex-wrap">
+              <span
+                class={[
+                  'hid-dot',
+                  { 'is-warn': !item.installed && item.detected, 'is-off': !item.detected },
+                ]}
+                aria-hidden="true"
+              ></span>
+              <h3 class="serif text-[17px] font-bold text-[#f3e3cc]">{item.name}</h3>
               {#if item.installed}
                 <span class="badge badge-ok">Установлено</span>
               {:else if item.detected}
@@ -63,7 +70,7 @@
             </div>
             <p class="text-[12px] text-[var(--text-secondary)]">{item.details}</p>
             {#if item.target_path && item.id !== 'godot'}
-              <p class="text-[11px] font-[var(--font-mono)] text-[var(--text-muted)] truncate">
+              <p class="mono text-[11px] text-[var(--text-muted)] truncate">
                 {item.target_path}
               </p>
             {/if}
@@ -98,9 +105,10 @@
 
         {#if lastResult[item.id]}
           <p
-            class="text-[12px] px-2.5 py-1.5 rounded-[var(--radius-sm)]"
-            style:background={lastResult[item.id].ok ? 'var(--ok-soft)' : 'var(--danger-soft)'}
-            style:color={lastResult[item.id].ok ? '#86efac' : '#fca5a5'}
+            class="text-[12px] px-2.5 py-1.5 rounded-[var(--radius-sm)] border"
+            style:background={lastResult[item.id].ok ? 'var(--ok-soft)' : 'var(--wax-soft)'}
+            style:border-color={lastResult[item.id].ok ? 'rgba(78, 168, 155, 0.4)' : 'rgba(184, 52, 64, 0.5)'}
+            style:color={lastResult[item.id].ok ? '#9be4d9' : '#fff2e8'}
           >
             {lastResult[item.id].text}
           </p>
