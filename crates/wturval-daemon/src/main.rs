@@ -131,9 +131,11 @@ impl LcdWorker {
         let conn_bg = Arc::clone(&connected);
 
         let handle = thread::spawn(move || {
-            const MIN_SEND_GAP: Duration = Duration::from_millis(150);
+            const MIN_SEND_GAP: Duration = Duration::from_millis(300);
+            const ERROR_BACKOFF: Duration = Duration::from_secs(2);
             let mut lcd: Option<LcdDevice> = None;
             let mut last_send: Option<Instant> = None;
+            let mut last_err: Option<Instant> = None;
             loop {
                 let job = {
                     let (lock, cv) = &*slot_bg;
@@ -172,11 +174,26 @@ impl LcdWorker {
                         break;
                     }
                     if lcd.is_none() {
-                        lcd = LcdDevice::open(&SPACEMOUSE_ENTERPRISE).ok();
+                        if let Some(err_at) = last_err {
+                            if err_at.elapsed() < ERROR_BACKOFF {
+                                continue;
+                            }
+                        }
+                        match LcdDevice::open(&SPACEMOUSE_ENTERPRISE) {
+                            Ok(dev) => {
+                                lcd = Some(dev);
+                                last_err = None;
+                            }
+                            Err(_) => {
+                                last_err = Some(Instant::now());
+                            }
+                        }
                     }
                     if let Some(ref dev) = lcd {
-                        if dev.send_bitmap(&bmp).is_err() {
+                        if let Err(e) = dev.send_bitmap(&bmp) {
+                            eprintln!("[LCD] send_bitmap error: {e:#}");
                             lcd = None;
+                            last_err = Some(Instant::now());
                         }
                         last_send = Some(Instant::now());
                     }
@@ -765,7 +782,7 @@ fn run_daemon_loop(
             && state.cfg.lcd.theme == LcdTheme::Admiralty
             && state.cfg.lcd.wave_fps > 0
         {
-            let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
+            let fps = state.cfg.lcd.wave_fps.clamp(1, 3);
             let interval = Duration::from_millis(1000 / (fps as u64));
             if last_wave_tick.elapsed() >= interval {
                 last_wave_tick = Instant::now();

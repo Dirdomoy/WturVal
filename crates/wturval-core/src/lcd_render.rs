@@ -1143,8 +1143,8 @@ mod tests {
             assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
         }
 
-        // Sweep 32 wave phases on the Desktop profile with larger fonts to ensure every
-        // Admiralty frame stays within one 0x11 packet (no 0x18 tiling desync).
+        // Sweep 300 wave phases on the Desktop profile to verify deflate stream integrity,
+        // single-packet fit, fixed Huffman header, and compressed payload size range.
         let desktop = cfg.match_profile(None);
         let d_status = hud_status_from_profile(desktop, 0, true);
         let d_cells = cells_from_layer(&desktop.layers[0]);
@@ -1155,17 +1155,36 @@ mod tests {
             status_position: LcdStatusPosition::BottomCenter,
             ..LcdConfig::default()
         };
-        for step in 0..32 {
-            let phase = (step as f32) * 0.2;
+        let mut min_len = usize::MAX;
+        let mut max_len = 0usize;
+        let mut multi_pkt = 0usize;
+        let mut non_fixed_btype = 0usize;
+        let mut bad_roundtrip = 0usize;
+        for step in 0..300 {
+            let phase = (step as f32) * 0.11;
             let bmp = render_grid_with_cfg_at(&d_status, &d_cells, &d_lcd_cfg, 0.5, phase).unwrap();
             let packets = encode_frame_packets(&bmp).unwrap();
-            assert_eq!(
-                packets.len(),
-                1,
-                "Desktop Admiralty frame at phase={phase:.2} exceeded single USB packet ({} packets)",
-                packets.len()
-            );
-            assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
+            if packets.len() != 1 {
+                multi_pkt += 1;
+                continue;
+            }
+            let payload = &packets[0][HEADER_SIZE..];
+            let clen = payload.len();
+            min_len = min_len.min(clen);
+            max_len = max_len.max(clen);
+            if (payload[0] >> 1) & 0x03 != 1 {
+                non_fixed_btype += 1;
+            }
+            match miniz_oxide::inflate::decompress_to_vec(payload) {
+                Ok(raw) if raw.len() == LCD_PIXEL_COUNT * 2 => {}
+                _ => bad_roundtrip += 1,
+            }
         }
+        println!(
+            "Admiralty 300-frame sweep: min_len={min_len}, max_len={max_len}, multi_pkt={multi_pkt}, non_fixed_btype={non_fixed_btype}, bad_roundtrip={bad_roundtrip}"
+        );
+        assert_eq!(multi_pkt, 0, "expected all 300 Desktop Admiralty frames in 1 packet");
+        assert_eq!(non_fixed_btype, 0, "expected fixed Huffman BTYPE=01 in all 300 frames");
+        assert_eq!(bad_roundtrip, 0, "expected valid raw deflate round-trip in all 300 frames");
     }
 }

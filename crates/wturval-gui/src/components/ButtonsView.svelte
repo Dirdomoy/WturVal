@@ -334,7 +334,7 @@
               layerName={layer.name}
               layerIndex={store.layerIdx}
               layerCount={profile.layers.length}
-              waveFps={cfg.lcd.wave_fps ?? 5}
+              waveFps={cfg.lcd.wave_fps ?? 0}
               cellNumPx={cfg.lcd.cell_num_px ?? 13}
               speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
               selectedKeyId={selectedMeta?.id ?? null}

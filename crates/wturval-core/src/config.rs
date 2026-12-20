@@ -51,7 +51,7 @@ pub struct LcdConfig {
     pub status_position: LcdStatusPosition,
     /// Visual theme for the built-in 640x150 LCD grid.
     pub theme: LcdTheme,
-    /// Animated Gerstner wave frame rate for the Admiralty theme (0 = static, 1..=12 FPS).
+    /// Animated Gerstner wave frame rate for the Admiralty theme (0 = static, 1..=3 FPS experimental).
     pub wave_fps: u8,
     /// Base font size (px) for key labels on the 640x150 LCD.
     pub cell_label_px: f32,
@@ -69,7 +69,7 @@ impl Default for LcdConfig {
             idle_turn_off_led: true,
             status_position: LcdStatusPosition::BottomLeft,
             theme: LcdTheme::Admiralty,
-            wave_fps: 5,
+            wave_fps: 0,
             cell_label_px: 18.0,
             cell_num_px: 13.0,
         }

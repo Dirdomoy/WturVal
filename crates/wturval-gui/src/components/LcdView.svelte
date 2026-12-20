@@ -27,7 +27,7 @@
 
   function setWaveFps(fps: number): void {
     if (!cfg) return;
-    cfg.lcd.wave_fps = Math.max(0, Math.min(12, Math.round(fps)));
+    cfg.lcd.wave_fps = Math.max(0, Math.min(3, Math.round(fps)));
   }
 
   function addUniquePaths(items: string[]): void {
@@ -197,10 +197,10 @@
             <div class="flex items-center justify-between gap-2">
               <span class="text-[12px] text-[var(--text-secondary)]">Частота волн Gerstner/Bayer</span>
               <div class="seg-group">
-                {#each [[0, '0'], [5, '5 FPS'], [12, '12 FPS']] as [val, lbl]}
+                {#each [[0, '0 (Статика)'], [1, '1 FPS'], [2, '2 FPS'], [3, '3 FPS']] as [val, lbl]}
                   <button
                     type="button"
-                    class={['seg-btn py-0.5 px-2 text-[11px]', { active: (cfg.lcd.wave_fps ?? 5) === val }]}
+                    class={['seg-btn py-0.5 px-2 text-[11px]', { active: (cfg.lcd.wave_fps ?? 0) === val }]}
                     onclick={() => setWaveFps(val as number)}
                   >
                     {lbl}
@@ -212,13 +212,13 @@
               type="range"
               class="w-full"
               min="0"
-              max="12"
+              max="3"
               step="1"
-              value={cfg.lcd.wave_fps ?? 5}
+              value={Math.min(3, cfg.lcd.wave_fps ?? 0)}
               oninput={(e) => setWaveFps(Number((e.currentTarget as HTMLInputElement).value))}
             />
             <p class="text-[11px] text-[var(--text-muted)]">
-              Текущее значение: <span class="mono text-[#9be4d9]">{(cfg.lcd.wave_fps ?? 5) === 0 ? 'Статика' : `${cfg.lcd.wave_fps ?? 5} FPS`}</span>. По умолчанию 5 FPS безопасно для TFT и USB Full-Speed (~100 КБ/с).
+              Текущее значение: <span class="mono text-[#9be4d9]">{(cfg.lcd.wave_fps ?? 0) === 0 ? 'Статика' : `${Math.min(3, cfg.lcd.wave_fps ?? 0)} FPS`}</span>. Рекомендуется <b>0 (Статика)</b> для стабильности USB Full-Speed LCD на SpaceMouse Enterprise; 1–3 FPS — экспериментально.
             </p>
           </div>
         {/if}

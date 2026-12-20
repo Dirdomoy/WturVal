@@ -291,13 +291,6 @@ impl LcdDevice {
             block_on(self.interface.bulk_out(self.bulk_out_ep, packet))
                 .into_result()
                 .context("USB bulk_out transfer to LCD failed")?;
-            // Terminate exact USB Full-Speed bulk multiples (64 B) with a ZLP so the LCD MCU
-            // never merges the next frame's 512-byte header into the previous transfer.
-            if len > 0 && len % 64 == 0 {
-                block_on(self.interface.bulk_out(self.bulk_out_ep, Vec::new()))
-                    .into_result()
-                    .context("USB bulk_out ZLP terminator to LCD failed")?;
-            }
             sizes.push(len);
         }
         Ok(sizes)
