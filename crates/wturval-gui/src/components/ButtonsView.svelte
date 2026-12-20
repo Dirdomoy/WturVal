@@ -63,7 +63,6 @@
   const profile = $derived(store.activeProfile);
   const cfg = $derived(store.config);
   const selectedMeta = $derived(store.selectedButton);
-  const pressedSet = $derived(new Set(store.pressedButtonIds));
   const activeCell = $derived(
     layer && selectedMeta && selectedMeta.function_index !== null
       ? layer.lcd_cells[selectedMeta.function_index] ?? null
@@ -94,6 +93,8 @@
   let rafId: number | null = null;
   let lastTs: number | null = null;
   let unsubAxes: (() => void) | null = null;
+  let unsubButtons: (() => void) | null = null;
+  let keyButtons = new Map<string, HTMLButtonElement>();
   let stageObserver: ResizeObserver | null = null;
 
   let lastTxText = '';
@@ -196,10 +197,27 @@
       });
       stageObserver.observe(stageEl);
     }
+    unsubButtons = store.onButtons((mask) => {
+      if (stageEl && keyButtons.size === 0) {
+        for (const el of stageEl.querySelectorAll<HTMLButtonElement>('button[data-key-id]')) {
+          const kid = el.dataset.keyId;
+          if (kid) keyButtons.set(kid, el);
+        }
+      }
+      const catalog = store.buttons;
+      for (let i = 0; i < catalog.length && i < 32; i++) {
+        const btn = keyButtons.get(catalog[i].id);
+        if (btn) {
+          btn.classList.toggle('pressed', ((mask >>> i) & 1) !== 0);
+        }
+      }
+    });
   });
 
   onDestroy(() => {
     unsubAxes?.();
+    unsubButtons?.();
+    keyButtons.clear();
     stageObserver?.disconnect();
     if (rafId !== null) cancelAnimationFrame(rafId);
   });
@@ -315,12 +333,12 @@
   {@const short = isShortKey(label, span2)}
   {@const rectSingle = !span2 && !short}
   {@const selected = selectedMeta?.id === id}
-  {@const pressed = pressedSet.has(id)}
   <div class={['key-wrap', { 'is-short': short, 'is-rect-single': rectSingle, 'span-2': span2 }]}>
     <div class="key-socket">
       <button
         type="button"
-        class={['keycap', cls ?? '', { selected, pressed }]}
+        data-key-id={id}
+        class={['keycap', cls ?? '', { selected }]}
         aria-label={`Кнопка ${label}`}
         onclick={() => (store.selectedButtonId = id)}
       >

@@ -130,6 +130,7 @@ struct LcdWorker {
     hid_ready: Arc<AtomicBool>,
     reset_device: Arc<AtomicBool>,
     lcd_connected: Arc<AtomicBool>,
+    non_urgent_gen: Arc<AtomicU64>,
     telemetry: Arc<Mutex<(f32, u32)>>,
     telemetry_gen: Arc<AtomicU64>,
     handle: Option<thread::JoinHandle<()>>,
@@ -143,6 +144,7 @@ impl LcdWorker {
         let hid_ready = Arc::new(AtomicBool::new(false));
         let reset_device = Arc::new(AtomicBool::new(false));
         let lcd_connected = Arc::new(AtomicBool::new(false));
+        let non_urgent_gen = Arc::new(AtomicU64::new(0));
         let telemetry = Arc::new(Mutex::new((0.0f32, 0u32)));
         let telemetry_gen = Arc::new(AtomicU64::new(0));
 
@@ -151,6 +153,7 @@ impl LcdWorker {
         let hid_bg = Arc::clone(&hid_ready);
         let reset_bg = Arc::clone(&reset_device);
         let lcd_conn_bg = Arc::clone(&lcd_connected);
+        let non_urgent_bg = Arc::clone(&non_urgent_gen);
         let tel_bg = Arc::clone(&telemetry);
         let tel_gen_bg = Arc::clone(&telemetry_gen);
 
@@ -216,12 +219,15 @@ impl LcdWorker {
                 let Some(job) = job else {
                     continue;
                 };
+                let pop_urgent = job.urgent;
+                let pop_gen = non_urgent_bg.load(Ordering::Acquire);
                 let Some(packets) = job.into_packets() else {
                     continue;
                 };
                 if shutdown.load(Ordering::Relaxed)
                     || reset_bg.load(Ordering::Acquire)
                     || !hid_bg.load(Ordering::Relaxed)
+                    || (!pop_urgent && non_urgent_bg.load(Ordering::Acquire) != pop_gen)
                 {
                     continue;
                 }
@@ -250,6 +256,7 @@ impl LcdWorker {
                     if shutdown.load(Ordering::Relaxed)
                         || reset_bg.load(Ordering::Acquire)
                         || !hid_bg.load(Ordering::Relaxed)
+                        || (!pop_urgent && non_urgent_bg.load(Ordering::Acquire) != pop_gen)
                     {
                         continue;
                     }
@@ -281,9 +288,19 @@ impl LcdWorker {
             hid_ready,
             reset_device,
             lcd_connected,
+            non_urgent_gen,
             telemetry,
             telemetry_gen,
             handle: Some(handle),
+        }
+    }
+
+    fn cancel_non_urgent(&self) {
+        self.non_urgent_gen.fetch_add(1, Ordering::Release);
+        if let Ok(mut guard) = self.in_slot.0.lock() {
+            if guard.as_ref().is_some_and(|j| !j.urgent) {
+                *guard = None;
+            }
         }
     }
 
@@ -349,6 +366,7 @@ struct DaemonState {
     soft_brightness: f32,
     display_override: DisplayOverride,
     last_axes: [f32; 6],
+    mask03: u32,
     short_mask: u32,
     long_mask: u32,
     pressed_mask: u32,
@@ -379,6 +397,7 @@ impl DaemonState {
             soft_brightness: soft,
             display_override: DisplayOverride::None,
             last_axes: [0.0; 6],
+            mask03: 0,
             short_mask: 0,
             long_mask: 0,
             pressed_mask: 0,
@@ -691,6 +710,7 @@ fn run_daemon_loop(
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
+    let mut last_input_activity = Instant::now() - Duration::from_secs(5);
     let mut last_active_motion_rx: Option<Instant> = None;
     let mut hid_gap_max_at = Instant::now();
     let mut hid_burst_max_at = Instant::now();
@@ -869,6 +889,8 @@ fn run_daemon_loop(
                                         }
                                     }
                                     last_active_motion_rx = Some(t);
+                                    last_input_activity = t;
+                                    lcd_worker.cancel_non_urgent();
                                 } else {
                                     last_active_motion_rx = None;
                                 }
@@ -889,19 +911,38 @@ fn run_daemon_loop(
                                     OutputMode::Disabled => {}
                                 }
                             }
-                            HidEvent::ButtonShort { codes, .. } => {
-                                state.short_mask = Button::mask_from_codes(codes);
-                                state.pressed_mask = state.short_mask | state.long_mask;
+                            HidEvent::ButtonsMask { mask, .. } => {
+                                state.mask03 = Button::mask_from_hid03(*mask);
+                                state.pressed_mask =
+                                    state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
+                                snapshot_dirty = true;
+                                if *mask != 0 {
+                                    last_input_activity = Instant::now();
+                                    lcd_worker.cancel_non_urgent();
+                                    user_active = true;
+                                }
+                            }
+                            HidEvent::ButtonShort { codes, .. } => {
+                                state.short_mask = Button::mask_from_codes(codes);
+                                state.pressed_mask =
+                                    state.mask03 | state.short_mask | state.long_mask;
+                                axes_bus.publish(state.last_axes, state.pressed_mask);
+                                state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
+                                last_input_activity = Instant::now();
+                                lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
                             }
                             HidEvent::ButtonLong { codes, .. } => {
                                 state.long_mask = Button::mask_from_codes(codes);
-                                state.pressed_mask = state.short_mask | state.long_mask;
+                                state.pressed_mask =
+                                    state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
+                                last_input_activity = Instant::now();
+                                lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
                             }
@@ -953,6 +994,7 @@ fn run_daemon_loop(
                     if let Some(e) = disconnect_err {
                         eprintln!("[HID] Disconnected ({e}).");
                         hid = None;
+                        state.mask03 = 0;
                         state.short_mask = 0;
                         state.long_mask = 0;
                         state.pressed_mask = 0;
@@ -973,6 +1015,7 @@ fn run_daemon_loop(
                 Err(e) => {
                     eprintln!("[HID] Disconnected ({e}).");
                     hid = None;
+                    state.mask03 = 0;
                     state.short_mask = 0;
                     state.long_mask = 0;
                     state.pressed_mask = 0;
@@ -1055,6 +1098,7 @@ fn run_daemon_loop(
             && matches!(state.display_override, DisplayOverride::None)
             && state.cfg.lcd.theme == LcdTheme::Admiralty
             && state.cfg.lcd.wave_fps > 0
+            && last_input_activity.elapsed() >= Duration::from_secs(3)
         {
             let fps = state.cfg.lcd.wave_fps.clamp(1, 12);
             let interval = Duration::from_millis(1000 / (fps as u64));

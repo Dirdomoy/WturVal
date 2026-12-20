@@ -692,24 +692,24 @@
   text-align: left;
   background: var(--skirt, #180f0a);
   box-shadow: 0 2.5px 0 #070403, 0 4px 7px rgba(0, 0, 0, 0.55);
-  transition: transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 120ms ease;
+  transition: transform 65ms ease-out, box-shadow 55ms ease-out;
 }
 
 .keycap:active,
 .keycap.pressed {
   transform: translateY(2.5px);
   box-shadow: 0 0 0 #070403;
-  transition: transform 30ms ease-out, box-shadow 30ms ease-out;
-}
-
-.keycap.pressed .key-dish {
-  border-color: #4ea89b !important;
-  box-shadow: 0 0 10px rgba(78, 168, 155, 0.55), inset 0 1px 0 rgba(185, 243, 234, 0.32);
+  transition: none;
 }
 
 .keycap.selected .key-dish {
   border-color: #eccf68 !important;
   box-shadow: 0 0 0 1px #eccf68, inset 0 1px 0 rgba(255, 246, 200, 0.28);
+}
+
+.keycap.pressed .key-dish {
+  border-color: #4ea89b !important;
+  box-shadow: 0 0 10px rgba(78, 168, 155, 0.55), inset 0 1px 0 rgba(185, 243, 234, 0.32);
 }
 
 .keycap:focus:not(:focus-visible) {

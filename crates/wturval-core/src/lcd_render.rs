@@ -90,6 +90,7 @@ pub fn hud_status_from_profile(
 fn load_system_font_bytes() -> Option<Vec<u8>> {
     let candidates: &[&str] = if cfg!(windows) {
         &[
+            r"C:\Windows\Fonts\seguisb.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\tahoma.ttf",
@@ -386,8 +387,8 @@ fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
             freq: 0.055 * freq_scale,
             speed: 0.45,
             phase_off: 0.0,
-            crest: [158, 126, 66],
-            body: [63, 43, 29],
+            crest: [148, 118, 62],
+            body: [92, 63, 42],
             fade: gh_f * 0.24,
         },
         WaveLayer {
@@ -396,8 +397,8 @@ fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
             freq: 0.072 * freq_scale,
             speed: 0.72,
             phase_off: 2.1,
-            crest: [78, 168, 155],
-            body: [98, 66, 45],
+            crest: [72, 148, 136],
+            body: [128, 86, 56],
             fade: gh_f * 0.26,
         },
         WaveLayer {
@@ -406,15 +407,16 @@ fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
             freq: 0.088 * freq_scale,
             speed: 1.02,
             phase_off: 4.3,
-            crest: [212, 182, 96],
-            body: [76, 51, 34],
+            crest: [186, 158, 82],
+            body: [104, 70, 46],
             fade: gh_f * 0.22,
         },
     ];
 
-    // Background #0C0704 blended with wave opacity ~0.56 (143/256)
+    // Background #0C0704 blended with lifted opacity (220/256) so warm brown
+    // hatching stays clearly visible on the TN panel at soft_brightness = 0.5.
     const BG: [i32; 3] = [12, 7, 4];
-    const OP: i32 = 143;
+    const OP: i32 = 220;
     const INV_OP: i32 = 256 - OP;
 
     let max_y = (gh_f * 0.90).floor() as usize;
@@ -546,15 +548,9 @@ fn render_admiralty_pixmap(
                 font_px = (font_px - 2.5).max(10.0);
             }
         }
-        let text_w = if cell.label.is_empty() {
-            0.0
-        } else {
-            measure_text_width(font.as_ref(), &cell.label, font_px).min(avail_text_w)
-        };
-
-        let pill_w = (pad_l + buoy_d + gap + text_w + pad_r).min(card_w);
-        let pill_h = (buoy_d.max(font_px + 4.0) + 8.0).clamp(24.0, 38.0);
-        let pill_x = x + 1.0;
+        let pill_w = card_w - 4.0;
+        let pill_h = (buoy_d.max(font_px + 4.0) + 8.0).clamp(28.0, 38.0);
+        let pill_x = x + 2.0;
         let pill_y = y + (card_h - pill_h) * 0.5;
         let pill_r = pill_h * 0.5;
 

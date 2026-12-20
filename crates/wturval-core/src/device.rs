@@ -252,6 +252,20 @@ impl Button {
         mask
     }
 
+    /// Maps raw SpaceMouse Enterprise `ReportID 0x03` 32-bit hardware button mask
+    /// (where bit `b` corresponds to enterprise code `b + 1`) into canonical `Button::bit_index` mask.
+    pub fn mask_from_hid03(hid03_mask: u32) -> u32 {
+        let mut mask = 0u32;
+        for bit in 0..32u8 {
+            if ((hid03_mask >> bit) & 1) != 0 {
+                if let Some(btn) = Self::from_enterprise_code(bit + 1) {
+                    mask |= 1u32 << btn.bit_index();
+                }
+            }
+        }
+        mask
+    }
+
     /// Label for hardware `ReportID 0x1D` long press on Enterprise view keys.
     pub const fn long_press_label(self) -> Option<&'static str> {
         match self {
@@ -305,6 +319,22 @@ mod tests {
             (1u32 << Button::Key1.bit_index())
                 | (1u32 << Button::Menu.bit_index())
                 | (1u32 << Button::Fit.bit_index())
+        );
+
+        let hid03 = (1u32 << 0)
+            | (1u32 << 2)
+            | (1u32 << 5)
+            | (1u32 << 8)
+            | (1u32 << 12)
+            | (1u32 << 26);
+        assert_eq!(
+            Button::mask_from_hid03(hid03),
+            (1u32 << Button::Menu.bit_index())
+                | (1u32 << Button::Top.bit_index())
+                | (1u32 << Button::Front.bit_index())
+                | (1u32 << Button::Roll.bit_index())
+                | (1u32 << Button::Key1.bit_index())
+                | (1u32 << Button::Lock.bit_index())
         );
     }
 }

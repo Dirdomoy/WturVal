@@ -65,7 +65,7 @@ export function normalizeLayerCells(layer: LayerConfig): void {
   }
 }
 
-const MIN_PRESS_FLASH_MS = 130;
+const MIN_PRESS_FLASH_MS = 65;
 
 export class AppStore {
   config = $state<AppConfig | null>(null);
@@ -96,6 +96,7 @@ export class AppStore {
   livePressedMask = $state<number>(0);
   liveAxes: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private axesListeners = new Set<(axes: readonly number[]) => void>();
+  private buttonListeners = new Set<(mask: number) => void>();
   private axesWs: WebSocket | null = null;
   private wsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastWsAxesMs = 0;
@@ -135,6 +136,9 @@ export class AppStore {
     }
     if (displayed !== this.livePressedMask) {
       this.livePressedMask = displayed;
+      for (const cb of this.buttonListeners) {
+        cb(displayed);
+      }
     }
     if (this.pressExpiryTimer) {
       clearTimeout(this.pressExpiryTimer);
@@ -174,6 +178,14 @@ export class AppStore {
     cb(this.liveAxes);
     return () => {
       this.axesListeners.delete(cb);
+    };
+  }
+
+  onButtons(cb: (mask: number) => void): () => void {
+    this.buttonListeners.add(cb);
+    cb(this.livePressedMask >>> 0);
+    return () => {
+      this.buttonListeners.delete(cb);
     };
   }
 
@@ -320,6 +332,9 @@ export class AppStore {
           this.pressExpiryTimer = null;
         }
         this.livePressedMask = 0;
+        for (const cb of this.buttonListeners) {
+          cb(0);
+        }
         if (!this.stopped) {
           this.wsReconnectTimer = setTimeout(() => this.connectAxesWs(), 1000);
         }
@@ -354,6 +369,7 @@ export class AppStore {
       this.axesWs = null;
     }
     this.axesListeners.clear();
+    this.buttonListeners.clear();
     if (this.pollTimer) clearTimeout(this.pollTimer);
     if (this.previewTimer) clearTimeout(this.previewTimer);
     if (this.toastTimer) clearTimeout(this.toastTimer);
