@@ -466,6 +466,9 @@ export class AppStore {
     try {
       const msg = await startDaemon();
       this.daemon = await getDaemonStatus();
+      if (this.daemon && !this.wsConnected && !this.axesWs) {
+        this.connectAxesWs();
+      }
       this.notify(this.daemon ? 'ok' : 'warn', msg);
     } catch (e) {
       this.notify('error', e instanceof Error ? e.message : String(e));
@@ -479,7 +482,12 @@ export class AppStore {
     this.daemonBusy = true;
     try {
       await stopDaemon();
+      if (this.axesWs) {
+        this.axesWs.close();
+        this.axesWs = null;
+      }
       this.daemon = null;
+      this.pushAxes([0, 0, 0, 0, 0, 0]);
       this.notify('warn', 'Демон остановлен');
     } catch (e) {
       this.notify('error', e instanceof Error ? e.message : String(e));

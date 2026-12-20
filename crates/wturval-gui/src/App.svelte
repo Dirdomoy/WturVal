@@ -171,7 +171,16 @@
     </div>
 
     <div class="flex items-center gap-2 shrink-0" data-no-drag>
-      {#if !store.daemon}
+      {#if store.daemon}
+        <button
+          type="button"
+          class="btn-danger py-1 px-2.5 text-[11.5px]"
+          disabled={store.daemonBusy}
+          onclick={() => store.haltDaemon()}
+        >
+          {store.daemonBusy ? 'Остановка...' : 'Остановить демон'}
+        </button>
+      {:else}
         <button
           type="button"
           class="btn-primary py-1 px-2.5 text-[11.5px]"

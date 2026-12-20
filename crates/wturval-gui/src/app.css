@@ -836,8 +836,8 @@
 }
 
 .led-slit.active {
-  background: #ffb299;
-  box-shadow: 0 0 8px #febc90, 0 0 3px #fff2e8;
+  background: #6ee7d4;
+  box-shadow: 0 0 8px #4ea89b, 0 0 3px #c6fff5;
 }
 
 .homing-dot {

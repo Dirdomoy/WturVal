@@ -91,6 +91,7 @@ enum LcdJobKind {
 struct LcdJob {
     kind: LcdJobKind,
     urgent: bool,
+    conn_gen: u64,
 }
 
 impl LcdJob {
@@ -128,7 +129,7 @@ struct LcdWorker {
     in_slot: Arc<(Mutex<Option<LcdJob>>, Condvar)>,
     usb_ctrl_lock: Arc<Mutex<()>>,
     hid_ready: Arc<AtomicBool>,
-    reset_device: Arc<AtomicBool>,
+    conn_gen: Arc<AtomicU64>,
     lcd_connected: Arc<AtomicBool>,
     non_urgent_gen: Arc<AtomicU64>,
     telemetry: Arc<Mutex<(f32, u32)>>,
@@ -142,7 +143,7 @@ impl LcdWorker {
             Arc::new((Mutex::new(None), Condvar::new()));
         let usb_ctrl_lock = Arc::new(Mutex::new(()));
         let hid_ready = Arc::new(AtomicBool::new(false));
-        let reset_device = Arc::new(AtomicBool::new(false));
+        let conn_gen = Arc::new(AtomicU64::new(0));
         let lcd_connected = Arc::new(AtomicBool::new(false));
         let non_urgent_gen = Arc::new(AtomicU64::new(0));
         let telemetry = Arc::new(Mutex::new((0.0f32, 0u32)));
@@ -151,7 +152,7 @@ impl LcdWorker {
         let in_bg = Arc::clone(&in_slot);
         let usb_bg = Arc::clone(&usb_ctrl_lock);
         let hid_bg = Arc::clone(&hid_ready);
-        let reset_bg = Arc::clone(&reset_device);
+        let conn_gen_bg = Arc::clone(&conn_gen);
         let lcd_conn_bg = Arc::clone(&lcd_connected);
         let non_urgent_bg = Arc::clone(&non_urgent_gen);
         let tel_bg = Arc::clone(&telemetry);
@@ -159,17 +160,21 @@ impl LcdWorker {
 
         let handle = thread::spawn(move || {
             let mut lcd: Option<LcdDevice> = None;
-            let mut last_lcd_err: Option<Instant> = None;
+            let mut seen_conn_gen = 0u64;
+            let mut pending_urgent: Option<Vec<Vec<u8>>> = None;
+            let mut retry_count = 0u32;
+            let mut next_open_at: Option<Instant> = None;
             let mut last_send_done: Option<Instant> = None;
 
             loop {
-                if reset_bg.swap(false, Ordering::AcqRel) {
+                let cur_gen = conn_gen_bg.load(Ordering::Acquire);
+                if cur_gen != seen_conn_gen {
+                    seen_conn_gen = cur_gen;
                     lcd = None;
-                    last_lcd_err = None;
+                    pending_urgent = None;
+                    retry_count = 0;
+                    next_open_at = None;
                     lcd_conn_bg.store(false, Ordering::Relaxed);
-                    if let Ok(mut g) = in_bg.0.lock() {
-                        *g = None;
-                    }
                 }
 
                 let job = {
@@ -178,21 +183,49 @@ impl LcdWorker {
                         Ok(g) => g,
                         Err(_) => break,
                     };
-                    while guard.is_none()
-                        && !shutdown.load(Ordering::Relaxed)
-                        && !reset_bg.load(Ordering::Acquire)
-                    {
-                        guard = match cv.wait_timeout(guard, Duration::from_millis(100)) {
-                            Ok((g, _)) => g,
-                            Err(_) => return,
-                        };
+
+                    if guard.is_none() {
+                        if pending_urgent.is_some() && hid_bg.load(Ordering::Acquire) {
+                            let wait = next_open_at
+                                .map(|t| t.saturating_duration_since(Instant::now()))
+                                .unwrap_or(Duration::ZERO)
+                                .min(Duration::from_millis(100));
+                            if !wait.is_zero() {
+                                guard = match cv.wait_timeout(guard, wait) {
+                                    Ok((g, _)) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                            if shutdown.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen {
+                                continue;
+                            }
+                            if guard.is_none()
+                                && next_open_at.is_some_and(|t| Instant::now() < t)
+                            {
+                                continue;
+                            }
+                        } else {
+                            while guard.is_none()
+                                && !shutdown.load(Ordering::Relaxed)
+                                && conn_gen_bg.load(Ordering::Acquire) == seen_conn_gen
+                            {
+                                guard = match cv.wait_timeout(guard, Duration::from_millis(100)) {
+                                    Ok((g, _)) => g,
+                                    Err(_) => return,
+                                };
+                            }
+                            if shutdown.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen {
+                                continue;
+                            }
+                        }
                     }
-                    if shutdown.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if reset_bg.load(Ordering::Acquire) {
-                        continue;
-                    }
+
                     if let Some(done_at) = last_send_done {
                         let elapsed = done_at.elapsed();
                         if elapsed < MIN_LCD_FRAME_COOLDOWN {
@@ -204,46 +237,94 @@ impl LcdWorker {
                             if shutdown.load(Ordering::Relaxed) {
                                 break;
                             }
-                            if reset_bg.load(Ordering::Acquire) {
+                            if conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen {
                                 continue;
                             }
                         }
                     }
-                    if !hid_bg.load(Ordering::Relaxed) {
-                        *guard = None;
+
+                    let now_gen = conn_gen_bg.load(Ordering::Acquire);
+                    if !hid_bg.load(Ordering::Acquire) || now_gen != seen_conn_gen {
+                        if !hid_bg.load(Ordering::Acquire)
+                            || guard.as_ref().is_some_and(|j| j.conn_gen != now_gen)
+                        {
+                            *guard = None;
+                        }
                         continue;
                     }
+
+                    if lcd.is_none()
+                        && pending_urgent.is_some()
+                        && guard.as_ref().is_some_and(|j| !j.urgent)
+                    {
+                        *guard = None;
+                    }
+
                     guard.take()
                 };
 
-                let Some(job) = job else {
+                let (packets, pop_urgent, pop_gen) = if let Some(job) = job {
+                    if job.conn_gen != seen_conn_gen {
+                        continue;
+                    }
+                    let pop_urgent = job.urgent;
+                    let pop_gen = non_urgent_bg.load(Ordering::Acquire);
+                    let Some(packets) = job.into_packets() else {
+                        continue;
+                    };
+                    if pop_urgent {
+                        pending_urgent = None;
+                    }
+                    if shutdown.load(Ordering::Relaxed)
+                        || conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen
+                        || !hid_bg.load(Ordering::Acquire)
+                        || (!pop_urgent && non_urgent_bg.load(Ordering::Acquire) != pop_gen)
+                    {
+                        continue;
+                    }
+                    (packets, pop_urgent, pop_gen)
+                } else if let Some(pkts) = pending_urgent.take() {
+                    if shutdown.load(Ordering::Relaxed)
+                        || conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen
+                        || !hid_bg.load(Ordering::Acquire)
+                    {
+                        continue;
+                    }
+                    (pkts, true, non_urgent_bg.load(Ordering::Acquire))
+                } else {
                     continue;
                 };
-                let pop_urgent = job.urgent;
-                let pop_gen = non_urgent_bg.load(Ordering::Acquire);
-                let Some(packets) = job.into_packets() else {
-                    continue;
-                };
-                if shutdown.load(Ordering::Relaxed)
-                    || reset_bg.load(Ordering::Acquire)
-                    || !hid_bg.load(Ordering::Relaxed)
-                    || (!pop_urgent && non_urgent_bg.load(Ordering::Acquire) != pop_gen)
-                {
-                    continue;
-                }
 
-                if lcd.is_none()
-                    && last_lcd_err.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
-                {
+                if lcd.is_none() {
+                    if next_open_at.is_some_and(|t| Instant::now() < t) {
+                        if pop_urgent {
+                            pending_urgent = Some(packets);
+                        }
+                        continue;
+                    }
                     match LcdDevice::open(&SPACEMOUSE_ENTERPRISE) {
                         Ok(dev) => {
                             lcd = Some(dev);
-                            last_lcd_err = None;
+                            retry_count = 0;
+                            next_open_at = None;
                             lcd_conn_bg.store(true, Ordering::Relaxed);
                         }
-                        Err(_) => {
-                            last_lcd_err = Some(Instant::now());
+                        Err(e) => {
+                            retry_count = retry_count.saturating_add(1);
+                            let backoff = if retry_count <= 8 {
+                                Duration::from_millis(250)
+                            } else {
+                                Duration::from_secs(2)
+                            };
+                            next_open_at = Some(Instant::now() + backoff);
                             lcd_conn_bg.store(false, Ordering::Relaxed);
+                            if retry_count == 1 || retry_count == 9 {
+                                eprintln!("[LCD] open failed (attempt {retry_count}): {e:#}");
+                            }
+                            if pop_urgent {
+                                pending_urgent = Some(packets);
+                            }
+                            continue;
                         }
                     }
                 }
@@ -254,8 +335,8 @@ impl LcdWorker {
                         Err(_) => break,
                     };
                     if shutdown.load(Ordering::Relaxed)
-                        || reset_bg.load(Ordering::Acquire)
-                        || !hid_bg.load(Ordering::Relaxed)
+                        || conn_gen_bg.load(Ordering::Acquire) != seen_conn_gen
+                        || !hid_bg.load(Ordering::Acquire)
                         || (!pop_urgent && non_urgent_bg.load(Ordering::Acquire) != pop_gen)
                     {
                         continue;
@@ -275,7 +356,11 @@ impl LcdWorker {
                             eprintln!("[LCD] send_packets error: {e:#}");
                             lcd = None;
                             lcd_conn_bg.store(false, Ordering::Relaxed);
-                            last_lcd_err = Some(Instant::now());
+                            retry_count = retry_count.saturating_add(1);
+                            next_open_at = Some(Instant::now() + Duration::from_millis(300));
+                            if pop_urgent {
+                                pending_urgent = Some(packets);
+                            }
                         }
                     }
                 }
@@ -286,7 +371,7 @@ impl LcdWorker {
             in_slot,
             usb_ctrl_lock,
             hid_ready,
-            reset_device,
+            conn_gen,
             lcd_connected,
             non_urgent_gen,
             telemetry,
@@ -304,10 +389,12 @@ impl LcdWorker {
         }
     }
 
-    fn submit(&self, job: LcdJob) {
+    fn submit(&self, mut job: LcdJob) {
+        job.conn_gen = self.conn_gen.load(Ordering::Acquire);
         let (lock, cv) = &*self.in_slot;
         if let Ok(mut guard) = lock.lock() {
-            let keep_existing_urgent = guard.as_ref().is_some_and(|j| j.urgent) && !job.urgent;
+            let keep_existing_urgent =
+                guard.as_ref().is_some_and(|j| j.urgent && j.conn_gen == job.conn_gen) && !job.urgent;
             if !keep_existing_urgent {
                 *guard = Some(job);
                 cv.notify_one();
@@ -324,14 +411,14 @@ impl LcdWorker {
     }
 
     fn set_hid_connected(&self, connected: bool) {
-        self.hid_ready.store(connected, Ordering::Relaxed);
-        if !connected {
-            self.reset_device.store(true, Ordering::Release);
-            if let Ok(mut g) = self.in_slot.0.lock() {
+        let new_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        self.hid_ready.store(connected, Ordering::Release);
+        if let Ok(mut g) = self.in_slot.0.lock() {
+            if !connected || g.as_ref().is_some_and(|j| j.conn_gen != new_gen) {
                 *g = None;
             }
-            self.in_slot.1.notify_all();
         }
+        self.in_slot.1.notify_all();
     }
 
     fn is_lcd_connected(&self) -> bool {
@@ -418,6 +505,11 @@ impl DaemonState {
             .is_some_and(|p| p.eq_ignore_ascii_case("wturval-gui.exe"))
     }
 
+    fn should_pause_waves_on_os_input(&self) -> bool {
+        !self.is_gui_focused()
+            && self.profile_mut_and_layer().0.output_mode == OutputMode::Native3d
+    }
+
     fn on_foreground_process(&mut self, proc_name: &str) -> bool {
         self.active_process = Some(proc_name.to_string());
         if self.is_gui_focused() {
@@ -502,7 +594,11 @@ impl DaemonState {
                 }
             }
         };
-        LcdJob { kind, urgent }
+        LcdJob {
+            kind,
+            urgent,
+            conn_gen: 0,
+        }
     }
 }
 
@@ -596,6 +692,19 @@ fn apply_lcd_frame(
         return;
     }
     lcd_worker.submit(state.build_lcd_job(wave_phase, true));
+}
+
+fn action_allowed_while_gui_focused(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::ToggleLockRotation
+            | Action::ToggleLockTranslation
+            | Action::ToggleDominantAxis
+            | Action::ToggleLed
+            | Action::CycleSpeed
+            | Action::NextLayer
+            | Action::SwitchLayer { .. }
+    )
 }
 
 fn handle_action(
@@ -821,8 +930,10 @@ fn run_daemon_loop(
             if let Some(tick) = window::last_system_input_tick() {
                 if last_os_input_tick != Some(tick) {
                     last_os_input_tick = Some(tick);
-                    last_input_activity = now;
-                    lcd_worker.cancel_non_urgent();
+                    if state.should_pause_waves_on_os_input() {
+                        last_input_activity = now;
+                        lcd_worker.cancel_non_urgent();
+                    }
                 }
             }
             if let Some(proc_name) = window::active_process_name() {
@@ -992,7 +1103,7 @@ fn run_daemon_loop(
                                 }
                             };
                             if let Some(a) = bound {
-                                if !state.is_gui_focused() {
+                                if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
                                     handle_action(&a, &mut state, &input, hid.as_ref(), &lcd_worker, wave_phase);
                                     snapshot_dirty = true;
                                 }
@@ -1052,7 +1163,7 @@ fn run_daemon_loop(
                     layer.bindings.get(&b).and_then(|bind| bind.long.clone())
                 };
                 if let Some(a) = bound {
-                    if !state.is_gui_focused() {
+                    if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
                         handle_action(&a, &mut state, &input, hid.as_ref(), &lcd_worker, wave_phase);
                         snapshot_dirty = true;
                     }
@@ -1098,6 +1209,7 @@ fn run_daemon_loop(
                     lcd_worker.submit(LcdJob {
                         kind: LcdJobKind::SendBitmap(bmp),
                         urgent: false,
+                        conn_gen: 0,
                     });
                 }
             }
@@ -1111,8 +1223,10 @@ fn run_daemon_loop(
             if let Some(tick) = window::last_system_input_tick() {
                 if last_os_input_tick != Some(tick) {
                     last_os_input_tick = Some(tick);
-                    last_input_activity = Instant::now();
-                    lcd_worker.cancel_non_urgent();
+                    if state.should_pause_waves_on_os_input() {
+                        last_input_activity = Instant::now();
+                        lcd_worker.cancel_non_urgent();
+                    }
                 }
             }
             if last_input_activity.elapsed() >= Duration::from_secs(3) {
@@ -1451,5 +1565,43 @@ mod tests {
             .expect("re-acquire after drop should not error")
             .expect("re-acquire after drop should succeed");
         drop(guard2);
+    }
+
+    #[test]
+    fn test_action_allowed_while_gui_focused() {
+        use wturval_core::config::Action;
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleLockRotation));
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleLockTranslation));
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleDominantAxis));
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleLed));
+        assert!(super::action_allowed_while_gui_focused(&Action::CycleSpeed));
+        assert!(super::action_allowed_while_gui_focused(&Action::NextLayer));
+        assert!(super::action_allowed_while_gui_focused(&Action::SwitchLayer { index: 1 }));
+        assert!(!super::action_allowed_while_gui_focused(&Action::Key {
+            key: "Tab".to_string()
+        }));
+        assert!(!super::action_allowed_while_gui_focused(&Action::Combo {
+            keys: vec!["Ctrl".to_string(), "C".to_string()]
+        }));
+        assert!(!super::action_allowed_while_gui_focused(&Action::None));
+    }
+
+    #[test]
+    fn test_should_pause_waves_on_os_input() {
+        let mut state = super::DaemonState::new(
+            std::path::PathBuf::from("test.toml"),
+            wturval_core::config::AppConfig::default_starter(),
+        );
+        // Starts on Desktop (Emulate2d) -> OS mouse/keyboard must not pause waves
+        assert!(!state.should_pause_waves_on_os_input());
+        // Switch to Plasticity (Native3d) -> OS input pauses waves
+        state.on_foreground_process("Plasticity.exe");
+        assert!(state.should_pause_waves_on_os_input());
+        // Focusing GUI keeps Plasticity active but disables OS-input wave pause while looking at GUI
+        state.on_foreground_process("wturval-gui.exe");
+        assert!(!state.should_pause_waves_on_os_input());
+        // Returning to Plasticity re-enables OS-input wave pause
+        state.on_foreground_process("Plasticity.exe");
+        assert!(state.should_pause_waves_on_os_input());
     }
 }

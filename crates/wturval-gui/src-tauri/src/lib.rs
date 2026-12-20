@@ -458,14 +458,25 @@ async fn start_daemon() -> Result<String, String> {
     .map_err(|e| format!("{e}"))?
 }
 
+fn stop_daemon_sync() -> bool {
+    let payload = r#"{"action":"shutdown"}"#;
+    let sent = http_local_request("POST", "/control", Some(payload), 250).is_some();
+    if sent {
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(50));
+            if http_local_request("GET", "/status", None, 100).is_none() {
+                break;
+            }
+        }
+    }
+    sent
+}
+
 #[tauri::command]
 async fn stop_daemon() -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let payload = r#"{"action":"shutdown"}"#;
-        Ok(http_local_request("POST", "/control", Some(payload), 250).is_some())
-    })
-    .await
-    .map_err(|e| format!("{e}"))?
+    tauri::async_runtime::spawn_blocking(stop_daemon_sync)
+        .await
+        .map_err(|e| format!("{e}"))
 }
 
 #[tauri::command]
@@ -745,8 +756,13 @@ pub fn run() {
             inspect_integrations,
             install_integration,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running WturVal GUI");
+        .build(tauri::generate_context!())
+        .expect("error while building WturVal GUI")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let _ = stop_daemon_sync();
+            }
+        });
 }
 
 #[cfg(test)]

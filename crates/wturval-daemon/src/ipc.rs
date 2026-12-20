@@ -433,9 +433,13 @@ fn handle_client(
                     "shutdown" => Some(IpcCommand::Shutdown),
                     _ => None,
                 };
+                let is_shutdown = req.action == "shutdown";
                 if let Some(c) = cmd {
                     let _ = tx.send(c);
                     write_json_response(&mut stream, "200 OK", r#"{"ok":true}"#);
+                    if is_shutdown {
+                        shutdown.store(true, Ordering::Relaxed);
+                    }
                 } else {
                     write_json_response(
                         &mut stream,
