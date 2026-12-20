@@ -39,13 +39,6 @@
   let seaPhase = 0;
   let reduced = false;
 
-  const BAYER = [
-    [0, 8, 2, 10],
-    [12, 4, 14, 6],
-    [3, 11, 1, 9],
-    [15, 7, 13, 5],
-  ];
-
   const showBuoy = $derived(cellNumPx >= 1);
   const buoySize = $derived(Math.max(12, Math.min(20, Math.round(cellNumPx * 1.15))));
   const buoyFont = $derived(Math.max(7.5, Math.min(11, Math.round(cellNumPx * 0.65))));
@@ -95,21 +88,22 @@
         for (let y = yStart; y < yEnd; y++) {
           const dy = y - crestY;
           if (dy < 0) continue;
-          const bVal = BAYER[y & 3][x & 3];
           const i = (y * W + x) * 4;
           if (dy < 1.35) {
-            if (bVal < 13) {
-              d[i] = L.crest[0];
-              d[i + 1] = L.crest[1];
-              d[i + 2] = L.crest[2];
+            d[i] = L.crest[0];
+            d[i + 1] = L.crest[1];
+            d[i + 2] = L.crest[2];
+            d[i + 3] = 255;
+          } else {
+            const t = 1 - dy / L.fade;
+            const draw = t > 0.66 ? true : t > 0.38 ? (y % 2 === 0) : t > 0.15 ? (y % 3 === 0) : (y % 4 === 0);
+            if (draw) {
+              const boost = dy < 3.2 ? 1.18 : 1.0;
+              d[i] = Math.min(255, Math.round(L.body[0] * boost));
+              d[i + 1] = Math.min(255, Math.round(L.body[1] * boost));
+              d[i + 2] = Math.min(255, Math.round(L.body[2] * boost));
               d[i + 3] = 255;
             }
-          } else if (1 - dy / L.fade > (bVal + 0.5) / 16) {
-            const boost = dy < 3.2 ? 1.18 : 1.0;
-            d[i] = Math.min(255, Math.round(L.body[0] * boost));
-            d[i + 1] = Math.min(255, Math.round(L.body[1] * boost));
-            d[i + 2] = Math.min(255, Math.round(L.body[2] * boost));
-            d[i + 3] = 255;
           }
         }
       }

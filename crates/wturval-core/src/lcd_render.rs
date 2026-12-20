@@ -117,7 +117,14 @@ fn load_system_font_bytes() -> Option<Vec<u8>> {
     None
 }
 
-fn fill_rounded_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+fn fill_rounded_rect_aa(
+    pixmap: &mut Pixmap,
+    rect: [f32; 4],
+    r: f32,
+    color: Color,
+    anti_alias: bool,
+) {
+    let [x, y, w, h] = rect;
     let r = r.min(w * 0.5).min(h * 0.5);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
@@ -134,9 +141,13 @@ fn fill_rounded_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32
     if let Some(path) = pb.finish() {
         let mut paint = Paint::default();
         paint.set_color(color);
-        paint.anti_alias = true;
+        paint.anti_alias = anti_alias;
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
+}
+
+fn fill_rounded_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+    fill_rounded_rect_aa(pixmap, [x, y, w, h], r, color, true);
 }
 
 fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Color) {
@@ -180,6 +191,31 @@ fn draw_text(
     px: f32,
     rgb: [u8; 3],
 ) {
+    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, false);
+}
+
+fn draw_text_crisp(
+    pixmap: &mut Pixmap,
+    font: Option<&FontRef<'_>>,
+    text: &str,
+    x: f32,
+    baseline_y: f32,
+    px: f32,
+    rgb: [u8; 3],
+) {
+    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, true);
+}
+
+fn draw_text_mode(
+    pixmap: &mut Pixmap,
+    font: Option<&FontRef<'_>>,
+    text: &str,
+    pos: [f32; 2],
+    px: f32,
+    rgb: [u8; 3],
+    crisp: bool,
+) {
+    let [x, baseline_y] = pos;
     let Some(f) = font else {
         // Minimal 3x5 / 5x7 fallback block marker if no system TTF exists.
         let step = (px * 0.55).max(4.0);
@@ -215,7 +251,13 @@ fn draw_text(
             let ox = bounds.min.x.floor() as i32;
             let oy = bounds.min.y.floor() as i32;
             outlined.draw(|gx, gy, cov| {
-                blend_pixel(pixmap, ox + (gx as i32), oy + (gy as i32), rgb, cov);
+                if crisp {
+                    if cov >= 0.45 {
+                        blend_pixel(pixmap, ox + (gx as i32), oy + (gy as i32), rgb, 1.0);
+                    }
+                } else {
+                    blend_pixel(pixmap, ox + (gx as i32), oy + (gy as i32), rgb, cov);
+                }
             });
         }
         cursor_x += scaled.h_advance(id);
@@ -232,11 +274,36 @@ fn draw_badge(
     bg: Color,
     fg: [u8; 3],
 ) -> f32 {
+    draw_badge_mode(pixmap, font, [right_x, y], text, bg, fg, false)
+}
+
+fn draw_badge_crisp(
+    pixmap: &mut Pixmap,
+    font: Option<&FontRef<'_>>,
+    right_x: f32,
+    y: f32,
+    text: &str,
+    bg: Color,
+    fg: [u8; 3],
+) -> f32 {
+    draw_badge_mode(pixmap, font, [right_x, y], text, bg, fg, true)
+}
+
+fn draw_badge_mode(
+    pixmap: &mut Pixmap,
+    font: Option<&FontRef<'_>>,
+    anchor: [f32; 2],
+    text: &str,
+    bg: Color,
+    fg: [u8; 3],
+    crisp: bool,
+) -> f32 {
+    let [right_x, y] = anchor;
     let text_w = measure_text_width(font, text, 12.0);
     let w = text_w + 12.0;
     let x = right_x - w;
-    fill_rounded_rect(pixmap, x, y, w, 18.0, 4.0, bg);
-    draw_text(pixmap, font, text, x + 6.0, y + 13.0, 12.0, fg);
+    fill_rounded_rect_aa(pixmap, [x, y, w, 18.0], 4.0, bg, !crisp);
+    draw_text_mode(pixmap, font, text, [x + 6.0, y + 13.0], 12.0, fg, crisp);
     x - 5.0
 }
 
@@ -248,35 +315,28 @@ fn render_grid_pixmap(
     render_grid_pixmap_at(status, cells, lcd_cfg, 0.0)
 }
 
-fn fill_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
+fn fill_circle_crisp(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
     if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
         let mut paint = Paint::default();
         paint.set_color(color);
-        paint.anti_alias = true;
+        paint.anti_alias = false;
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 }
 
-/// Fast integer darkening of an existing pixel buffer inside a rounded capsule
-/// `(x, y, w, h, r)` with a soft outer feather halo (`feather_px`).
-fn darken_capsule_halo(
-    pixmap: &mut Pixmap,
-    rect: [f32; 4],
-    r: f32,
-    feather_px: f32,
-    inner_mul_256: i32,
-) {
+/// Draws a solid `#0C0704` capsule plaque with a 2x2 pixel-stipple outer halo (`halo_px`)
+/// so LZ77 compresses cell backgrounds cleanly without multi-shade wave bleed-through.
+fn draw_pixel_capsule_halo(pixmap: &mut Pixmap, rect: [f32; 4], r: f32, halo_px: f32) {
     let [x, y, w, h] = rect;
-    let x0 = ((x - feather_px).floor() as i32).max(0);
-    let y0 = ((y - feather_px).floor() as i32).max(0);
-    let x1 = ((x + w + feather_px).ceil() as i32).min(LCD_WIDTH as i32);
-    let y1 = ((y + h + feather_px).ceil() as i32).min(LCD_HEIGHT as i32);
+    let x0 = ((x - halo_px).floor() as i32).max(0);
+    let y0 = ((y - halo_px).floor() as i32).max(0);
+    let x1 = ((x + w + halo_px).ceil() as i32).min(LCD_WIDTH as i32);
+    let y1 = ((y + h + halo_px).ceil() as i32).min(LCD_HEIGHT as i32);
 
     let cx = x + w * 0.5;
     let cy = y + h * 0.5;
     let hx = (w * 0.5 - r).max(0.0);
     let hy = (h * 0.5 - r).max(0.0);
-    let feather = feather_px.max(1.0);
     let data = pixmap.data_mut();
 
     for py in y0..y1 {
@@ -289,33 +349,20 @@ fn darken_capsule_halo(
             let outside = (qx * qx + qy * qy).sqrt();
             let inside = fx.max(fy).min(0.0);
             let sdf = outside + inside - r;
-            if sdf >= feather {
-                continue;
+            if sdf <= 0.0 || (sdf <= halo_px && (((px >> 1) + (py >> 1)) & 1) == 0) {
+                let idx = (row_off + (px as usize)) * 4;
+                data[idx] = 12;
+                data[idx + 1] = 7;
+                data[idx + 2] = 4;
+                data[idx + 3] = 255;
             }
-            let mul = if sdf <= 0.0 {
-                inner_mul_256
-            } else {
-                let t = sdf / feather;
-                let smooth = t * t * (3.0 - 2.0 * t);
-                inner_mul_256 + ((256 - inner_mul_256) as f32 * smooth).round() as i32
-            };
-            let idx = (row_off + (px as usize)) * 4;
-            data[idx] = ((data[idx] as i32 * mul) >> 8) as u8;
-            data[idx + 1] = ((data[idx + 1] as i32 * mul) >> 8) as u8;
-            data[idx + 2] = ((data[idx + 2] as i32 * mul) >> 8) as u8;
         }
     }
 }
 
-/// Renders 3-layer trochoidal/Gerstner parallax waves with 4x4 Bayer dithering
+/// Renders 3-layer trochoidal/Gerstner parallax waves with horizontal engraving hatches
 /// on a 320x75 logical grid (2x2 blocks on 640x150) over `#0C0704`.
 fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
-    const BAYER: [[u8; 4]; 4] = [
-        [0, 8, 2, 10],
-        [12, 4, 14, 6],
-        [3, 11, 1, 9],
-        [15, 7, 13, 5],
-    ];
     struct WaveLayer {
         base_y: f32,
         amp: f32,
@@ -388,19 +435,28 @@ fn draw_admiralty_waves(pixmap: &mut Pixmap, wave_phase: f32) {
                 if dy < 0.0 {
                     continue;
                 }
-                let b_val = BAYER[y & 3][x & 3];
                 let idx = y * gw + x;
                 if dy < 1.35 {
-                    if b_val < 13 {
-                        grid[idx] = layer.crest;
+                    grid[idx] = layer.crest;
+                } else {
+                    let t = 1.0 - dy / layer.fade;
+                    let draw = if t > 0.66 {
+                        true
+                    } else if t > 0.38 {
+                        y % 2 == 0
+                    } else if t > 0.15 {
+                        y % 3 == 0
+                    } else {
+                        y % 4 == 0
+                    };
+                    if draw {
+                        let boost = if dy < 3.2 { 1.18f32 } else { 1.0f32 };
+                        grid[idx] = [
+                            ((layer.body[0] as f32) * boost).round().min(255.0) as u8,
+                            ((layer.body[1] as f32) * boost).round().min(255.0) as u8,
+                            ((layer.body[2] as f32) * boost).round().min(255.0) as u8,
+                        ];
                     }
-                } else if (1.0 - dy / layer.fade) > ((b_val as f32) + 0.5) / 16.0 {
-                    let boost = if dy < 3.2 { 1.18f32 } else { 1.0f32 };
-                    grid[idx] = [
-                        ((layer.body[0] as f32) * boost).round().min(255.0) as u8,
-                        ((layer.body[1] as f32) * boost).round().min(255.0) as u8,
-                        ((layer.body[2] as f32) * boost).round().min(255.0) as u8,
-                    ];
                 }
             }
         }
@@ -502,29 +558,30 @@ fn render_admiralty_pixmap(
         let pill_y = y + (card_h - pill_h) * 0.5;
         let pill_r = pill_h * 0.5;
 
-        // Soft feathered integer halo darkening over the waves
-        darken_capsule_halo(&mut pixmap, [pill_x, pill_y, pill_w, pill_h], pill_r, 6.0, 72);
+        // Solid #0C0704 plaque with 2x2 pixel-stipple outer halo over engraving waves
+        draw_pixel_capsule_halo(&mut pixmap, [pill_x, pill_y, pill_w, pill_h], pill_r, 3.0);
 
         if cell.active {
-            fill_rounded_rect(
+            fill_rounded_rect_aa(
                 &mut pixmap,
-                pill_x,
-                pill_y,
-                pill_w,
-                pill_h,
+                [pill_x, pill_y, pill_w, pill_h],
                 pill_r,
                 Color::from_rgba8(ar, ag, ab, 72),
+                false,
             );
         }
 
-        // Subtle waterline fading from accent color below the buoy pill
+        // Crisp solid half-width waterline below the buoy pill
         let wl_y = (pill_y + pill_h + 2.0).min(y + card_h - 3.0) as i32;
         let wl_start = (pill_x + 8.0) as i32;
-        let wl_len = ((pill_w - 12.0).max(8.0)) as i32;
+        let wl_len = (((pill_w - 12.0).max(8.0)) * 0.5) as i32;
+        let solid_wl = [
+            ((ar as f32) * 0.72).round() as u8,
+            ((ag as f32) * 0.72).round() as u8,
+            ((ab as f32) * 0.72).round() as u8,
+        ];
         for i in 0..wl_len {
-            let fade = 1.0 - (i as f32) / (wl_len as f32);
-            blend_pixel(&mut pixmap, wl_start + i, wl_y, [ar, ag, ab], 0.72 * fade);
-            blend_pixel(&mut pixmap, wl_start + i, wl_y + 1, [ar, ag, ab], 0.35 * fade);
+            blend_pixel(&mut pixmap, wl_start + i, wl_y, solid_wl, 1.0);
         }
 
         let mut cursor_x = pill_x + pad_l;
@@ -532,7 +589,7 @@ fn render_admiralty_pixmap(
             let b_r = buoy_d * 0.5;
             let bcx = cursor_x + b_r;
             let bcy = pill_y + pill_h * 0.5;
-            fill_circle(&mut pixmap, bcx, bcy, b_r, Color::from_rgba8(ar, ag, ab, 255));
+            fill_circle_crisp(&mut pixmap, bcx, bcy, b_r, Color::from_rgba8(ar, ag, ab, 255));
 
             let luma = 0.299 * (ar as f32) + 0.587 * (ag as f32) + 0.114 * (ab as f32);
             let num_ink = if luma < 120.0 {
@@ -543,7 +600,7 @@ fn render_admiralty_pixmap(
             let num_str = cell.key_num.to_string();
             let draw_num_px = num_px.min(buoy_d * 0.68);
             let nw = measure_text_width(font.as_ref(), &num_str, draw_num_px);
-            draw_text(
+            draw_text_crisp(
                 &mut pixmap,
                 font.as_ref(),
                 &num_str,
@@ -557,7 +614,7 @@ fn render_admiralty_pixmap(
 
         if !cell.label.is_empty() {
             let label_y = pill_y + pill_h * 0.5 + font_px * 0.34;
-            draw_text(
+            draw_text_crisp(
                 &mut pixmap,
                 font.as_ref(),
                 &cell.label,
@@ -569,36 +626,22 @@ fn render_admiralty_pixmap(
         }
     }
 
-    // Status bar with dark gradient backdrop protecting parchment text
-    let bar_y_i = bar_y as i32;
-    let bar_h_i = 25i32;
-    for dy in 0..bar_h_i {
-        let py = bar_y_i + dy;
-        if py < 0 || py >= LCD_HEIGHT as i32 {
-            continue;
-        }
-        let t = ((dy as f32) / 16.0).clamp(0.0, 1.0);
-        let alpha = match lcd_cfg.status_position {
-            LcdStatusPosition::Top => 0.92 - 0.52 * ((dy as f32) / (bar_h_i as f32)).clamp(0.0, 1.0),
-            LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => 0.35 + 0.57 * t,
-        };
-        let inv = 1.0 - alpha;
-        let row_off = (py as usize) * LCD_WIDTH;
-        let data = pixmap.data_mut();
-        for px in 0..LCD_WIDTH {
-            let i = (row_off + px) * 4;
-            data[i] = ((data[i] as f32) * inv + 12.0 * alpha).round() as u8;
-            data[i + 1] = ((data[i + 1] as f32) * inv + 7.0 * alpha).round() as u8;
-            data[i + 2] = ((data[i + 2] as f32) * inv + 4.0 * alpha).round() as u8;
-        }
-    }
+    // Solid #0C0704 status bar backdrop with 1px brass rule
+    fill_rect(
+        &mut pixmap,
+        0.0,
+        bar_y,
+        LCD_WIDTH as f32,
+        25.0,
+        Color::from_rgba8(12, 7, 4, 255),
+    );
     fill_rect(
         &mut pixmap,
         0.0,
         sep_y,
         LCD_WIDTH as f32,
         1.0,
-        Color::from_rgba8(236, 207, 104, 72),
+        Color::from_rgba8(82, 71, 37, 255),
     );
 
     let title = format!(
@@ -615,7 +658,7 @@ fn render_admiralty_pixmap(
         }
         LcdStatusPosition::BottomLeft | LcdStatusPosition::Top => 10.0,
     };
-    draw_text(
+    draw_text_crisp(
         &mut pixmap,
         font.as_ref(),
         &title,
@@ -633,7 +676,7 @@ fn render_admiralty_pixmap(
     } else {
         (Color::from_rgba8(38, 25, 16, 255), [168, 142, 114])
     };
-    rx = draw_badge(
+    rx = draw_badge_crisp(
         &mut pixmap,
         font.as_ref(),
         rx,
@@ -642,7 +685,7 @@ fn render_admiralty_pixmap(
         led_bg,
         led_fg,
     );
-    rx = draw_badge(
+    rx = draw_badge_crisp(
         &mut pixmap,
         font.as_ref(),
         rx,
@@ -652,7 +695,7 @@ fn render_admiralty_pixmap(
         [236, 207, 104],
     );
     if status.dominant_axis {
-        rx = draw_badge(
+        rx = draw_badge_crisp(
             &mut pixmap,
             font.as_ref(),
             rx,
@@ -663,7 +706,7 @@ fn render_admiralty_pixmap(
         );
     }
     if status.lock_translation {
-        rx = draw_badge(
+        rx = draw_badge_crisp(
             &mut pixmap,
             font.as_ref(),
             rx,
@@ -674,7 +717,7 @@ fn render_admiralty_pixmap(
         );
     }
     if status.lock_rotation {
-        draw_badge(
+        draw_badge_crisp(
             &mut pixmap,
             font.as_ref(),
             rx,
@@ -1186,5 +1229,9 @@ mod tests {
         assert_eq!(multi_pkt, 0, "expected all 300 Desktop Admiralty frames in 1 packet");
         assert_eq!(non_fixed_btype, 0, "expected fixed Huffman BTYPE=01 in all 300 frames");
         assert_eq!(bad_roundtrip, 0, "expected valid raw deflate round-trip in all 300 frames");
+        assert!(
+            max_len < 12_000,
+            "engraved 1-bit Admiralty frame should stay compact, got {max_len}"
+        );
     }
 }
