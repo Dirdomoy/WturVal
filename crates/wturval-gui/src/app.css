@@ -171,6 +171,70 @@
   border-color: var(--brass);
 }
 
+.key-capture {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.key-capture.is-compact {
+  padding: 5px 8px;
+  font-size: 12.5px;
+}
+
+.key-capture-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key-capture.is-placeholder .key-capture-text {
+  color: var(--text-muted);
+}
+
+.key-capture-hint {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.key-capture:hover .key-capture-hint,
+.key-capture:focus-visible .key-capture-hint {
+  opacity: 1;
+}
+
+.key-capture.is-capturing {
+  border-color: var(--patina);
+  background: rgba(78, 168, 155, 0.12);
+  box-shadow: 0 0 0 2px rgba(78, 168, 155, 0.22);
+}
+
+.key-capture.is-capturing .key-capture-text {
+  color: var(--patina-bright);
+  font-weight: 600;
+}
+
+.key-capture-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--patina);
+  box-shadow: 0 0 6px var(--patina);
+  animation: keyCapturePulse 1.1s ease-in-out infinite;
+}
+
+@keyframes keyCapturePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
 .field-label {
   display: block;
   font-size: 11px;

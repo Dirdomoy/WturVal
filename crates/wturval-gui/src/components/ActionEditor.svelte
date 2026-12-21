@@ -1,5 +1,6 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
+  import KeyCapture from './KeyCapture.svelte';
   import type { Action, MacroStep } from '../lib/types';
 
   interface Props {
@@ -133,15 +134,13 @@
     <div>
       <div class="flex items-center gap-1.5 mb-1">
         <label class="field-label mb-0" for={`key-${label}`}>Клавиша</label>
-        <HelpTip text="Буква, цифра или имя спецклавиши: Space, Enter, Esc, Tab, F1–F12, VolumeUp, VolumeDown, MediaPlayPause." />
+        <HelpTip text="Нажмите на поле, затем нажмите нужную клавишу на клавиатуре (работает при любой раскладке). Чтобы отменить, кликните в сторону." />
       </div>
-      <input
+      <KeyCapture
         id={`key-${label}`}
-        class="field"
-        type="text"
-        placeholder="A, F5, Space, Enter..."
+        mode="key"
         value={action.key}
-        oninput={(e) => onchange({ type: 'key', key: (e.currentTarget as HTMLInputElement).value })}
+        oncaptureKey={(key) => onchange({ type: 'key', key })}
       />
     </div>
   {:else if action?.type === 'combo'}
@@ -162,14 +161,21 @@
         {/each}
       </div>
       <div>
-        <label class="field-label" for={`combo-${label}`}>Основная клавиша</label>
-        <input
+        <div class="flex items-center gap-1.5 mb-1">
+          <label class="field-label mb-0" for={`combo-${label}`}>Основная клавиша</label>
+          <HelpTip text="Нажмите на поле и затем нужную клавишу или сразу всё сочетание (например, Ctrl+Shift+S). Кнопки выше позволяют добавить или снять модификатор вручную." />
+        </div>
+        <KeyCapture
           id={`combo-${label}`}
-          class="field"
-          type="text"
-          placeholder="Z, C, V, F1..."
+          mode="combo"
           value={comboMainKey(action.keys)}
-          oninput={(e) => setComboMainKey((e.currentTarget as HTMLInputElement).value)}
+          oncaptureCombo={(mods, mainKey) => {
+            if (mods.length > 0) {
+              onchange({ type: 'combo', keys: [...mods, mainKey] });
+            } else {
+              setComboMainKey(mainKey);
+            }
+          }}
         />
       </div>
     </div>
@@ -209,28 +215,20 @@
         <div class="flex items-center gap-1.5">
           {#if step.step === 'key'}
             <span class="badge badge-muted w-14 justify-center">Клавиша</span>
-            <input
-              class="field flex-1"
-              type="text"
+            <KeyCapture
+              compact
+              mode="key"
               value={step.key}
-              oninput={(e) =>
-                updateStep(idx, { step: 'key', key: (e.currentTarget as HTMLInputElement).value })}
+              oncaptureKey={(key) => updateStep(idx, { step: 'key', key })}
             />
           {:else if step.step === 'combo'}
             <span class="badge badge-accent w-14 justify-center">Комбо</span>
-            <input
-              class="field flex-1"
-              type="text"
-              placeholder="Ctrl+Shift+S"
+            <KeyCapture
+              compact
+              mode="combo"
               value={step.keys.join('+')}
-              oninput={(e) =>
-                updateStep(idx, {
-                  step: 'combo',
-                  keys: (e.currentTarget as HTMLInputElement).value
-                    .split('+')
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })}
+              oncaptureCombo={(mods, mainKey) =>
+                updateStep(idx, { step: 'combo', keys: [...mods, mainKey] })}
             />
           {:else}
             <span class="badge badge-warn w-14 justify-center">Пауза</span>
