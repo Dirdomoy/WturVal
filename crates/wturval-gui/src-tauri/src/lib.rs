@@ -598,9 +598,9 @@ fn inspect_integrations_sync() -> Vec<IntegrationStatus> {
             target_path: blender_target.map(|p| p.to_string_lossy().to_string()),
             artifact_ready: blender_artifact.is_some(),
             details: if blender_installed {
-                "Аддон установлен в scripts/addons/wturval_spacemouse".to_string()
+                "Плагин установлен в Blender".to_string()
             } else {
-                "Требуется установить аддон (UDP 38412)".to_string()
+                "Требуется установить плагин".to_string()
             },
             projects: blender_dirs
                 .iter()
@@ -615,9 +615,9 @@ fn inspect_integrations_sync() -> Vec<IntegrationStatus> {
             target_path: godot_projects.first().cloned(),
             artifact_ready: godot_artifact.is_some(),
             details: if godot_projects.is_empty() {
-                "Проекты не найдены в projects.cfg".to_string()
+                "Проекты Godot не найдены".to_string()
             } else {
-                format!("Найдено проектов: {} (UDP 38414)", godot_projects.len())
+                format!("Найдено проектов: {}", godot_projects.len())
             },
             projects: godot_projects,
         },
@@ -629,9 +629,9 @@ fn inspect_integrations_sync() -> Vec<IntegrationStatus> {
             target_path: plasticity_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
             artifact_ready: siapp_artifact.is_some(),
             details: if plasticity_installed {
-                "siappdll.dll (WturVal) присутствует в папке приложения (UDP 38415)".to_string()
+                "Мост WturVal установлен в папку приложения".to_string()
             } else if plasticity_dir.is_some() {
-                "Готово к установке siappdll.dll (могут потребоваться права администратора)".to_string()
+                "Готово к установке (могут потребоваться права администратора)".to_string()
             } else {
                 "Папка C:\\Program Files\\Plasticity\\app-* не найдена".to_string()
             },
@@ -645,9 +645,9 @@ fn inspect_integrations_sync() -> Vec<IntegrationStatus> {
             target_path: nomad_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
             artifact_ready: navlib_artifact.is_some(),
             details: if nomad_installed {
-                "TDxNavLib.dll (WturVal) присутствует в папке приложения (UDP 38416)".to_string()
+                "Мост WturVal установлен в папку приложения".to_string()
             } else if nomad_dir.is_some() {
-                "Готово к установке TDxNavLib.dll (могут потребоваться права администратора)".to_string()
+                "Готово к установке (могут потребоваться права администратора)".to_string()
             } else {
                 "Папка C:\\Program Files\\Nomad Sculpt не найдена".to_string()
             },

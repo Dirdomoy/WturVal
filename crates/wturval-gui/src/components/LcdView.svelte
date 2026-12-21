@@ -1,5 +1,6 @@
 <script lang="ts">
   import BrassToggle from './BrassToggle.svelte';
+  import HelpTip from './HelpTip.svelte';
   import { pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
   import { store } from '../lib/store.svelte';
   import type { LcdStatusPosition, LcdTheme } from '../lib/types';
@@ -71,15 +72,10 @@
 
 {#if cfg && layer}
   <div class="space-y-4 overflow-y-auto h-full pr-1">
-    <!-- Live 640x150 LCD Preview -->
+    <!-- Live 640x150 LCD Preview (rendered by Rust tiny-skia + ab_glyph, matching physical device) -->
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 class="serif text-[18px] font-bold text-[#eccf68]">Превью экрана LCD (640×150)</h2>
-          <p class="text-[12px] text-[var(--text-secondary)]">
-            Рендерится тем же Rust-движком (tiny-skia + ab_glyph), что и на устройстве
-          </p>
-        </div>
+        <h2 class="serif text-[18px] font-bold text-[#eccf68]">Предпросмотр экрана</h2>
         <button type="button" class="btn-secondary" onclick={() => store.schedulePreview(0)}>
           Обновить превью
         </button>
@@ -98,7 +94,7 @@
             class="w-full max-w-[760px] flex items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] text-[12px]"
             style="aspect-ratio: 640 / 150;"
           >
-            Превью доступно внутри десктопного окна Tauri
+            Предпросмотр недоступен
           </div>
         {/if}
       </div>
@@ -171,10 +167,10 @@
     <!-- Theme, Waves, Fonts & Silent PWM -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <section class="panel p-4 space-y-3.5">
-        <div class="section-head">Тема, волны и шрифты</div>
+        <div class="section-head">Оформление экрана</div>
 
         <div>
-          <span class="field-label">Тема физического LCD</span>
+          <span class="field-label">Стиль экрана</span>
           <div class="seg-group w-full">
             <button
               type="button"
@@ -188,17 +184,21 @@
               class={['seg-btn flex-1', { active: cfg.lcd.theme === 'classic' }]}
               onclick={() => setTheme('classic')}
             >
-              Классика (карточки)
+              Классика (плитки)
             </button>
           </div>
         </div>
 
+        <!-- Gerstner/Bayer waves capped at 5 FPS hardware MCU limit in daemon -->
         {#if (cfg.lcd.theme ?? 'admiralty') === 'admiralty'}
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[12px] text-[var(--text-secondary)]">Частота волн Gerstner/Bayer</span>
+              <span class="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
+                <span>Анимация волн</span>
+                <HelpTip text="Плавность фоновых волн на экране мыши. Во время вращения шайбы анимация автоматически ставится на паузу, чтобы не было задержек." />
+              </span>
               <div class="seg-group">
-                {#each [[0, '0 (Статика)'], [3, '3 FPS'], [5, '5 FPS']] as [val, lbl]}
+                {#each [[0, 'Выкл'], [3, '3 FPS'], [5, '5 FPS']] as [val, lbl]}
                   <button
                     type="button"
                     class={['seg-btn py-0.5 px-2 text-[11px]', { active: displayWaveFps === val }]}
@@ -218,9 +218,6 @@
               value={displayWaveFps}
               oninput={(e) => setWaveFps(Number((e.currentTarget as HTMLInputElement).value))}
             />
-            <p class="text-[11px] text-[var(--text-muted)]">
-              Текущее значение: <span class="mono text-[#9be4d9]">{displayWaveFps === 0 ? 'Статика' : `${displayWaveFps} FPS`}</span>. Лимит контроллера SpaceMouse — до 5 FPS (при более высокой частоте USB-декомпрессор блокирует сенсор 6DoF); при активности шайбы волны ставятся на паузу.
-            </p>
           </div>
         {/if}
 
@@ -241,7 +238,7 @@
 
         <div>
           <div class="flex justify-between text-[12px] mb-1">
-            <span class="text-[var(--text-secondary)]">Размер подписей ячеек</span>
+            <span class="text-[var(--text-secondary)]">Размер подписей</span>
             <span class="mono">{cfg.lcd.cell_label_px.toFixed(0)} px</span>
           </div>
           <input
@@ -260,7 +257,10 @@
 
         <div>
           <div class="flex justify-between text-[12px] mb-1">
-            <span class="text-[var(--text-secondary)]">Размер цифр / буйков 1–12 (0 = скрыть)</span>
+            <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span>Размер номеров 1–12</span>
+              <HelpTip text="Поставьте 0, чтобы скрыть кружки с номерами клавиш на экране." />
+            </span>
             <span class="mono">{cfg.lcd.cell_num_px < 1 ? 'Скрыт' : `${cfg.lcd.cell_num_px.toFixed(0)} px`}</span>
           </div>
           <input
@@ -280,19 +280,24 @@
 
       <section class="panel p-4 space-y-4">
         <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
-          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Silent PWM и сон</h3>
-          <span class="badge badge-ok">Без писка</span>
+          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Яркость и сон</h3>
+          {#if !cfg.lcd.use_hw_pwm}
+            <span class="badge badge-ok">Без писка</span>
+          {/if}
         </div>
 
-        <BrassToggle
-          checked={!cfg.lcd.use_hw_pwm}
-          label="Silent PWM (без ШИМ-шума)"
-          ontoggle={(next) => (cfg.lcd.use_hw_pwm = !next)}
-        />
+        <div class="flex items-center gap-1.5">
+          <BrassToggle
+            checked={!cfg.lcd.use_hw_pwm}
+            label="Тихая яркость (без писка)"
+            ontoggle={(next) => (cfg.lcd.use_hw_pwm = !next)}
+          />
+          <HelpTip text="Убирает тихий высокочастотный писк экрана: аппаратная подсветка остаётся на 100%, а яркость снижается мягко через картинку." />
+        </div>
 
         <div>
           <div class="flex justify-between text-[12px] mb-1">
-            <span class="text-[var(--text-secondary)]">Программная яркость (Silent PWM)</span>
+            <span class="text-[var(--text-secondary)]">Яркость экрана</span>
             <span class="mono">{Math.round(cfg.lcd.soft_brightness * 100)}%</span>
           </div>
           <input
@@ -308,14 +313,14 @@
             }}
             onchange={applyLiveBrightness}
           />
-          <p class="text-[11px] text-[var(--text-muted)] mt-1">
-            Аппаратная подсветка держится на 100%, а яркость снижается через RGB-матрицу.
-          </p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 items-end">
           <div>
-            <label class="field-label" for="idle-sleep">Сон LCD через (сек, 0 = выкл)</label>
+            <div class="flex items-center gap-1.5 mb-1">
+              <label class="field-label mb-0" for="idle-sleep">Сон экрана (сек)</label>
+              <HelpTip text="Через сколько секунд бездействия экран погаснет. Поставьте 0, чтобы экран не выключался." />
+            </div>
             <input
               id="idle-sleep"
               class="field mono"
@@ -328,7 +333,7 @@
           <div class="pb-1">
             <BrassToggle
               checked={cfg.lcd.idle_turn_off_led}
-              label="Гасить LED-кольцо"
+              label="Гасить подсветку во сне"
               ontoggle={(next) => (cfg.lcd.idle_turn_off_led = next)}
             />
           </div>
@@ -336,13 +341,13 @@
       </section>
     </div>
 
-    <!-- Screensaver / Slideshow -->
+    <!-- Screensaver / Slideshow (scaled to 640x150 for USB; video streamed via ffmpeg if in PATH) -->
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Скринсейвер, GIF и видео</h3>
+          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Заставка при простое</h3>
           <p class="text-[12px] text-[var(--text-secondary)]">
-            Поддерживаются JPG, PNG, GIF и видео (MP4, WebM, MKV, MOV, AVI) — кадры сжимаются под 640×150 для USB-шины
+            Поддерживаются JPG, PNG, GIF и видео (MP4, WebM, MKV, MOV, AVI)
           </p>
         </div>
         <BrassToggle
@@ -377,7 +382,10 @@
         </div>
         <div>
           <div class="flex justify-between text-[11px] font-semibold text-[rgba(254,188,144,0.85)] mb-1.5">
-            <span>Макс. FPS анимации</span>
+            <span class="inline-flex items-center gap-1.5">
+              <span>Частота кадров</span>
+              <HelpTip text="Ограничение плавности воспроизведения GIF и видео на экране мыши." />
+            </span>
             <span class="mono text-[#f3e3cc]">{cfg.screensaver.max_fps ?? 12} FPS</span>
           </div>
           <input
@@ -395,7 +403,7 @@
         <input
           class="field flex-1 min-w-[220px]"
           type="text"
-          placeholder="Путь к JPG / PNG / GIF / MP4 или папке (например: D:\Wallpapers\LCD)"
+          placeholder="Выберите файл или папку кнопками справа..."
           bind:value={newPathInput}
           onkeydown={(e) => {
             if (e.key === 'Enter') addScreensaverPath();
@@ -411,10 +419,6 @@
           Добавить
         </button>
       </div>
-
-      <p class="text-[11px] text-[var(--text-muted)]">
-        Видеопоток читается на лету через ffmpeg (если установлен в PATH) без загрузки файла в память, при ≤15 FPS и ~600 КБ ОЗУ.
-      </p>
 
       {#if cfg.screensaver.paths.length > 0}
         <ul class="space-y-1.5">

@@ -5,6 +5,7 @@
   import BrassToggle from './components/BrassToggle.svelte';
   import ButtonsView from './components/ButtonsView.svelte';
   import DiagnosticsView from './components/DiagnosticsView.svelte';
+  import HelpTip from './components/HelpTip.svelte';
   import IntegrationsView from './components/IntegrationsView.svelte';
   import LcdView from './components/LcdView.svelte';
   import { store } from './lib/store.svelte';
@@ -12,7 +13,7 @@
 
   const NAV: { id: NavTab; label: string }[] = [
     { id: 'buttons', label: 'Штурвал и кнопки' },
-    { id: 'lcd', label: 'Экран LCD 640×150' },
+    { id: 'lcd', label: 'Экран LCD' },
     { id: 'axes', label: 'Секстант 6DoF' },
     { id: 'integrations', label: 'Интеграции' },
     { id: 'diagnostics', label: 'Диагностика' },
@@ -105,14 +106,10 @@
     addingProfile = false;
   }
 
-  function profilePortLabel(name: string, port: number | null): string {
-    if (port !== null) return String(port);
-    const low = name.toLowerCase();
-    if (low === 'plasticity') return '38415';
-    if (low === 'godot') return '38414';
-    if (low.startsWith('nomad')) return '38416';
-    if (low === 'blender') return '38412';
-    return 'OS';
+  function profileModeLabel(mode: string): string {
+    if (mode === 'native3d') return '3D';
+    if (mode === 'emulate2d') return '2D';
+    return 'Выкл';
   }
 </script>
 
@@ -166,7 +163,7 @@
       <span class="serif text-[19px] font-bold tracking-[0.14em] text-[#febc90] leading-none">WTURVAL</span>
       <span class="text-[rgba(236,207,104,0.42)] leading-none" aria-hidden="true">·</span>
       <span class="text-[12px] text-[rgba(236,207,104,0.8)] truncate leading-none">
-        SpaceMouse Enterprise · Морской эстамп v7
+        SpaceMouse Enterprise
       </span>
     </div>
 
@@ -195,7 +192,11 @@
           'hid-chip mono',
           { 'is-warn': store.daemon && !store.daemon.hid_connected, 'is-off': !store.daemon },
         ]}
-        title={store.daemon?.hid_connected ? 'Демон и мышь подключены' : 'Нет активного подключения'}
+        title={store.daemon?.hid_connected
+          ? 'Фоновая служба работает, SpaceMouse подключена'
+          : store.daemon
+            ? 'Фоновая служба работает, но мышь не подключена по USB'
+            : 'Нажмите «Запустить демон», чтобы включить управление и экран'}
       >
         <span
           class={[
@@ -203,7 +204,7 @@
             { 'is-warn': store.daemon && !store.daemon.hid_connected, 'is-off': !store.daemon },
           ]}
         ></span>
-        {store.daemon?.hid_connected ? 'HID · 38413' : store.daemon ? 'IPC · 38413' : 'Оффлайн'}
+        {store.daemon?.hid_connected ? 'Мышь подключена' : store.daemon ? 'Мышь не найдена' : 'Служба выключена'}
       </span>
 
       {#if isTauri}
@@ -306,7 +307,7 @@
               >
                 <span class="truncate">{profile.name}</span>
                 <span class="mono text-[10.5px] opacity-75 ml-1.5 shrink-0">
-                  {profilePortLabel(profile.name, profile.udp_port)}
+                  {profileModeLabel(profile.output_mode)}
                 </span>
               </button>
             {/each}
@@ -332,7 +333,10 @@
           {#if store.activeProfile}
             <div class="pt-2 border-t border-[rgba(130,88,62,0.28)] space-y-1.5">
               <div class="flex items-center justify-between">
-                <span class="text-[11.5px] font-semibold text-[#febc90]">Слой</span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="text-[11.5px] font-semibold text-[#febc90]">Слой</span>
+                  <HelpTip text="Слои — дополнительные раскладки кнопок внутри одного профиля (например, «Моделирование» и «Рендер»). Переключаются кнопкой на мыши." />
+                </span>
                 <div class="flex gap-1.5">
                   <button
                     type="button"
@@ -375,13 +379,16 @@
       <!-- Bottom Silent PWM toggle + Save bar -->
       <div class="mt-auto pt-3 border-t border-[rgba(130,88,62,0.35)] space-y-3">
         {#if store.config}
-          <BrassToggle
-            checked={silentPwmOn}
-            label="Silent PWM"
-            ontoggle={(next) => {
-              if (store.config) store.config.lcd.use_hw_pwm = !next;
-            }}
-          />
+          <div class="flex items-center gap-1.5">
+            <BrassToggle
+              checked={silentPwmOn}
+              label="Тихая яркость"
+              ontoggle={(next) => {
+                if (store.config) store.config.lcd.use_hw_pwm = !next;
+              }}
+            />
+            <HelpTip text="Убирает тихий высокочастотный писк экрана: аппаратная подсветка остаётся на 100%, а яркость мягко регулируется через картинку (Silent PWM)." />
+          </div>
         {/if}
 
         <div class="space-y-1.5">

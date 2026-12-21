@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HelpTip from './HelpTip.svelte';
   import type { Action, MacroStep } from '../lib/types';
 
   interface Props {
@@ -20,10 +21,10 @@
     { value: 'switch_layer', label: 'Переключить на слой' },
     { value: 'toggle_lock_rotation', label: 'Блокировка вращения' },
     { value: 'toggle_lock_translation', label: 'Блокировка перемещения' },
-    { value: 'toggle_dominant_axis', label: 'Доминантная ось' },
-    { value: 'toggle_led', label: 'Подсветка LED' },
+    { value: 'toggle_dominant_axis', label: 'Только 1 ось (Доминантная)' },
+    { value: 'toggle_led', label: 'Подсветка мыши' },
     { value: 'cycle_speed', label: 'Переключить скорость' },
-    { value: 'open_config', label: 'Открыть конфигуратор' },
+    { value: 'open_config', label: 'Открыть окно WturVal' },
   ];
 
   const MODIFIERS = ['Ctrl', 'Shift', 'Alt', 'Win'];
@@ -130,11 +131,15 @@
 
   {#if action?.type === 'key'}
     <div>
-      <label class="field-label" for={`key-${label}`}>Клавиша (например: A, F5, Space, Enter, VolumeUp)</label>
+      <div class="flex items-center gap-1.5 mb-1">
+        <label class="field-label mb-0" for={`key-${label}`}>Клавиша</label>
+        <HelpTip text="Буква, цифра или имя спецклавиши: Space, Enter, Esc, Tab, F1–F12, VolumeUp, VolumeDown, MediaPlayPause." />
+      </div>
       <input
         id={`key-${label}`}
         class="field"
         type="text"
+        placeholder="A, F5, Space, Enter..."
         value={action.key}
         oninput={(e) => onchange({ type: 'key', key: (e.currentTarget as HTMLInputElement).value })}
       />
@@ -182,7 +187,7 @@
     </div>
   {:else if action?.type === 'switch_layer'}
     <div>
-      <label class="field-label" for={`layer-${label}`}>Индекс слоя</label>
+      <label class="field-label" for={`layer-${label}`}>Слой</label>
       <select
         id={`layer-${label}`}
         class="field"

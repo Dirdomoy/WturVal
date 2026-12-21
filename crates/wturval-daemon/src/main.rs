@@ -681,6 +681,13 @@ fn pressed_buttons_from_mask(mask: u32) -> Vec<String> {
         .collect()
 }
 
+fn turn_off_device_display(hid: Option<&HidController>) {
+    if let Some(h) = hid {
+        let _ = h.set_lcd_brightness(0);
+        let _ = h.set_led(0x00);
+    }
+}
+
 fn apply_lcd_frame(
     state: &mut DaemonState,
     hid: Option<&HidController>,
@@ -1294,6 +1301,7 @@ fn run_daemon_loop(
     }
 
     lcd_worker.shutdown();
+    turn_off_device_display(hid.as_ref());
     Ok(())
 }
 

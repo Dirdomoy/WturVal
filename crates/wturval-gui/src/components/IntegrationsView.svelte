@@ -35,7 +35,7 @@
     <div>
       <h2 class="serif text-[20px] font-bold text-[#eccf68]">Интеграции с 3D-приложениями</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Локальные мосты без фонового 3DxWare — трафик идёт только по 127.0.0.1
+        Подключение SpaceMouse к 3D-программам напрямую, без установки 3DxWare
       </p>
     </div>
     <button type="button" class="btn-secondary" onclick={() => store.refreshIntegrations()}>
@@ -65,7 +65,7 @@
                 <span class="badge badge-muted">Не найдено</span>
               {/if}
               {#if !item.artifact_ready}
-                <span class="badge badge-danger">Нет артефакта сборки</span>
+                <span class="badge badge-danger">Плагин не найден</span>
               {/if}
             </div>
             <p class="text-[12px] text-[var(--text-secondary)]">{item.details}</p>
@@ -94,7 +94,7 @@
 
         {#if item.id === 'godot' && item.projects.length > 0}
           <div>
-            <label class="field-label" for="godot-proj">Проект Godot (из projects.cfg)</label>
+            <label class="field-label" for="godot-proj">Проект Godot</label>
             <select id="godot-proj" class="field" bind:value={selectedGodotProject}>
               {#each item.projects as proj}
                 <option value={proj}>{proj}</option>

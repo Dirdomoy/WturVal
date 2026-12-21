@@ -914,3 +914,48 @@
 .wheel-svg:active {
   cursor: grabbing;
 }
+
+.help-tip-btn {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(236, 207, 104, 0.35);
+  background: rgba(12, 7, 4, 0.72);
+  color: #ccb598;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: help;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.help-tip-btn:hover,
+.help-tip-btn:focus-visible {
+  outline: none;
+  border-color: #eccf68;
+  color: #eccf68;
+  background: rgba(33, 21, 14, 0.92);
+}
+
+.help-tip-pop {
+  position: fixed;
+  z-index: 80;
+  width: max-content;
+  max-width: 260px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(21, 14, 10, 0.97);
+  border: 1px solid rgba(236, 207, 104, 0.45);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.58);
+  color: #f3e3cc;
+  font-size: 11.5px;
+  line-height: 1.45;
+  font-weight: 400;
+  text-align: left;
+  white-space: pre-line;
+  pointer-events: none;
+}

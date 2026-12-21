@@ -1,10 +1,19 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
+  import HelpTip from './HelpTip.svelte';
   import { store } from '../lib/store.svelte';
 
   const AXES = ['Tx', 'Ty', 'Tz', 'Rx', 'Ry', 'Rz'];
   const d = $derived(store.daemon);
+
+  function formatIdlePhase(phase?: string): string {
+    if (!phase) return '—';
+    if (phase === 'Active') return 'Активен';
+    if (phase === 'Sleep') return 'Сон';
+    if (phase.startsWith('Screensaver')) return 'Заставка';
+    return phase;
+  }
 
   let barEls = $state<(HTMLDivElement | null)[]>([null, null, null, null, null, null]);
   let valEls = $state<(HTMLSpanElement | null)[]>([null, null, null, null, null, null]);
@@ -78,7 +87,7 @@
     <div>
       <h2 class="serif text-[20px] font-bold text-[#eccf68]">Диагностика в реальном времени</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Живые показания wturval-daemon по локальному IPC (127.0.0.1:38413)
+        Текущее состояние службы, мыши и датчиков
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
@@ -109,8 +118,7 @@
       <div class="space-y-1">
         <div class="serif text-[16px] font-bold text-[#febc90]">Демон сейчас не запущен</div>
         <p class="text-[12.5px] text-[var(--text-secondary)]">
-          Запустите <code class="mono text-[#f3e3cc]">wturval-daemon.exe</code>,
-          чтобы видеть статус HID/LCD, активное окно и движение осей. Редактирование и сохранение конфига работают и без него.
+          Запустите демон, чтобы видеть статус мыши, активное окно и движение осей. Редактирование и сохранение настроек работают и без него.
         </p>
       </div>
       <button
@@ -160,13 +168,19 @@
 
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3 text-[12px]">
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">HID интервал</div>
+        <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+          <span>HID интервал</span>
+          <HelpTip text="Среднее время между пакетами сенсора при движении шайбы (в норме около 16 мс)." />
+        </div>
         <div class="mono font-semibold text-[#f3e3cc]">
           {d && d.hid_gap_avg_ms > 0 ? `${d.hid_gap_avg_ms.toFixed(1)} мс` : '—'}
         </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">Пик HID (3с)</div>
+        <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+          <span>Пик HID (3с)</span>
+          <HelpTip text="Максимальная задержка между пакетами сенсора за последние 3 секунды (в норме до 25 мс)." />
+        </div>
         <div
           class="mono font-semibold"
           style:color={d && d.hid_gap_max_ms >= 30 ? '#ffb299' : '#9be4d9'}
@@ -175,13 +189,19 @@
         </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">Burst FIFO (3с)</div>
+        <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+          <span>Burst FIFO (3с)</span>
+          <HelpTip text="Максимум пакетов, накопившихся в очереди USB за раз (в норме 1–2 пакета)." />
+        </div>
         <div class="mono font-semibold text-[#f3e3cc]">
           {d ? `${d.hid_burst_max} пак.` : '—'}
         </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1">LCD USB bulk</div>
+        <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
+          <span>LCD USB bulk</span>
+          <HelpTip text="Время отправки и сжатый размер последнего кадра, переданного на экран мыши." />
+        </div>
         <div class="mono font-semibold text-[#f3e3cc]">
           {d && d.lcd_send_ms > 0
             ? `${d.lcd_send_ms.toFixed(1)} мс (${(d.lcd_packet_bytes / 1024).toFixed(1)} КБ)`
@@ -200,7 +220,7 @@
       <span class="badge badge-muted mono">
         Silent PWM: {d ? `${Math.round(d.soft_brightness * 100)}%` : '—'}
       </span>
-      <span class="badge badge-muted">Режим: {d?.idle_phase ?? '—'}</span>
+      <span class="badge badge-muted">Режим: {formatIdlePhase(d?.idle_phase)}</span>
     </div>
   </section>
 
@@ -241,7 +261,7 @@
         {/each}
       </div>
     {:else}
-      <p class="text-[12px] text-[var(--text-muted)]">Нажмите любую кнопку на SpaceMouse, чтобы увидеть её ID.</p>
+      <p class="text-[12px] text-[var(--text-muted)]">Нажмите любую кнопку на SpaceMouse для проверки.</p>
     {/if}
     <div class="pt-2 border-t border-[rgba(130,88,62,0.3)] text-[11.5px] text-[var(--text-muted)]">
       Конфиг: <code class="mono text-[var(--text-secondary)]">{store.configPath || '—'}</code>

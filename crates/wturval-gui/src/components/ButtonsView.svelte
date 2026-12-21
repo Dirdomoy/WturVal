@@ -267,6 +267,7 @@
     return raw && raw.length > 0 ? raw : String(idx + 1);
   }
 
+  // 2-shape keycap rule (Admiralty v7): ≤4 chars render as raised cylinder, >4 chars or SPACE as compact rectangle
   function isShortKey(label: string, span2?: boolean): boolean {
     return !span2 && label.length <= 4;
   }
@@ -278,13 +279,6 @@
     }
     const found = [...LEFT_TOP, ...LEFT_SHIFT_ROW, ...LEFT_BOT, ...RIGHT_KEYS].find((k) => k.id === id);
     return found?.label ?? id.toUpperCase();
-  }
-
-  function inspectorShapeText(): string {
-    if (!selectedMeta) return '—';
-    const lbl = displayMetaLabel(selectedMeta.id);
-    if (selectedMeta.id === 'space') return 'Прямоугольник (широкий компакт)';
-    return isShortKey(lbl, false) ? 'Цилиндр (≤4 букв)' : 'Прямоугольник (компакт)';
   }
 
   function formatActionSummary(action: Action | null | undefined): string {
@@ -303,17 +297,17 @@
       case 'switch_layer':
         return `Слой ${action.index + 1}`;
       case 'toggle_lock_rotation':
-        return 'R-LOCK';
+        return 'Блок вращения';
       case 'toggle_lock_translation':
-        return 'T-LOCK';
+        return 'Блок сдвига';
       case 'toggle_dominant_axis':
-        return 'DOM Axis';
+        return 'Только 1 ось';
       case 'toggle_led':
-        return 'Toggle LED';
+        return 'Подсветка';
       case 'cycle_speed':
-        return 'Cycle Speed';
+        return 'Скорость';
       case 'open_config':
-        return 'Open GUI';
+        return 'Окно WturVal';
     }
   }
 
@@ -529,14 +523,32 @@
       <div class="pt-2.5 border-t border-[rgba(130,88,62,0.3)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
         <div class="flex flex-wrap items-center gap-2">
           <span class="mono text-[#ccb598]">{store.daemon?.active_process ?? 'Ожидание окна'}</span>
-          <span class={store.daemon?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}>R-LOCK</span>
-          <span class={store.daemon?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}>T-LOCK</span>
-          <span class={store.daemon?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}>DOM</span>
-          <span class={store.daemon?.led_on ? 'badge badge-ok' : 'badge badge-muted'}>
+          <span
+            class={store.daemon?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}
+            title="Блокировка вращения камеры"
+          >
+            R-LOCK
+          </span>
+          <span
+            class={store.daemon?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}
+            title="Блокировка сдвига и приближения"
+          >
+            T-LOCK
+          </span>
+          <span
+            class={store.daemon?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}
+            title="Движение только по одной ведущей оси"
+          >
+            DOM
+          </span>
+          <span
+            class={store.daemon?.led_on ? 'badge badge-ok' : 'badge badge-muted'}
+            title="Подсветка кольца на корпусе SpaceMouse"
+          >
             LED {store.daemon?.led_on ? 'Вкл' : 'Выкл'}
           </span>
         </div>
-        <span>Кликните клавишу для настройки · крутите шайбу или штурвал</span>
+        <span>Нажмите на клавишу для настройки · крутите шайбу или штурвал</span>
       </div>
     {/if}
   </section>
@@ -561,7 +573,11 @@
               class="key-dish min-h-[52px] items-center justify-center"
               style:border-radius={previewIsShort ? '999px' : '4px'}
             >
-              <span class="mono text-[10px] opacity-70">{selectedMeta.id}</span>
+              {#if activeCellIdx !== null}
+                <span class="mono text-[10px] opacity-70">Кнопка {activeCellIdx + 1}</span>
+              {:else if selectedMeta.name.toUpperCase() !== displayMetaLabel(selectedMeta.id).toUpperCase()}
+                <span class="mono text-[10px] opacity-70">{selectedMeta.name}</span>
+              {/if}
               <span class="serif text-[17px] font-bold">{displayMetaLabel(selectedMeta.id)}</span>
             </span>
           </div>
@@ -569,19 +585,15 @@
       </div>
 
       <div class="text-[12px] space-y-2">
-        <div>
-          <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Форма</div>
-          <div class="mono text-[#4ea89b]">{inspectorShapeText()}</div>
-        </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
-            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Short</div>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Короткое</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#eccf68] truncate">
               {formatActionSummary(layer.bindings[selectedMeta.id]?.short)}
             </div>
           </div>
           <div>
-            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Long</div>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Долгое</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#ccb598] truncate">
               {formatActionSummary(layer.bindings[selectedMeta.id]?.long)}
             </div>
@@ -619,7 +631,7 @@
       {/if}
 
       <ActionEditor
-        label="Короткое нажатие (Short Press)"
+        label="Короткое нажатие"
         action={layer.bindings[selectedMeta.id]?.short ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
         onchange={(next) => updateBinding('short', next)}
@@ -627,8 +639,8 @@
 
       <ActionEditor
         label={selectedMeta.long_press_label
-          ? `Долгое нажатие (0x1D: ${selectedMeta.long_press_label})`
-          : 'Долгое нажатие (Long Press)'}
+          ? `Долгое нажатие (${selectedMeta.long_press_label})`
+          : 'Долгое нажатие'}
         action={layer.bindings[selectedMeta.id]?.long ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
         onchange={(next) => updateBinding('long', next)}
