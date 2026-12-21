@@ -122,6 +122,9 @@ impl LcdJob {
 const MIN_URGENT_LCD_COOLDOWN: Duration = Duration::from_millis(130);
 const MIN_WAVE_LCD_COOLDOWN: Duration = Duration::from_millis(185);
 const MAX_SAFE_WAVE_FPS: u8 = 5;
+const USB_CTRL_GAP: Duration = Duration::from_millis(20);
+const USB_PRE_BULK_SETTLE: Duration = Duration::from_millis(30);
+const USB_SHUTDOWN_SETTLE: Duration = Duration::from_millis(50);
 
 fn clamp_wave_fps(fps: u8) -> u8 {
     fps.min(MAX_SAFE_WAVE_FPS)
@@ -683,8 +686,16 @@ fn pressed_buttons_from_mask(mask: u32) -> Vec<String> {
 
 fn turn_off_device_display(hid: Option<&HidController>) {
     if let Some(h) = hid {
-        let _ = h.set_lcd_brightness(0);
-        let _ = h.set_led(0x00);
+        // Give MCU time to finish any final MI_00 LCD frame before sending MI_01 power-off writes.
+        thread::sleep(USB_SHUTDOWN_SETTLE);
+        if let Err(e) = h.set_lcd_brightness(0) {
+            eprintln!("[HID] shutdown set_lcd_brightness(0) error: {e:#}");
+        }
+        thread::sleep(USB_CTRL_GAP);
+        if let Err(e) = h.set_led(0x00) {
+            eprintln!("[HID] shutdown set_led(0) error: {e:#}");
+        }
+        thread::sleep(USB_CTRL_GAP);
     }
 }
 
@@ -708,11 +719,23 @@ fn apply_lcd_frame(
         let need_led = state.applied_led_mask != Some(want_led);
         if need_b || need_led {
             lcd_worker.with_usb_ctrl_lock(|| {
-                if need_b && h.set_lcd_brightness(want_b).is_ok() {
-                    state.applied_hw_brightness = Some(want_b);
+                if need_b {
+                    match h.set_lcd_brightness(want_b) {
+                        Ok(()) => state.applied_hw_brightness = Some(want_b),
+                        Err(e) => eprintln!("[HID] set_lcd_brightness({want_b}) error: {e:#}"),
+                    }
+                    if need_led {
+                        thread::sleep(USB_CTRL_GAP);
+                    }
                 }
-                if need_led && h.set_led(want_led).is_ok() {
-                    state.applied_led_mask = Some(want_led);
+                if need_led {
+                    match h.set_led(want_led) {
+                        Ok(()) => state.applied_led_mask = Some(want_led),
+                        Err(e) => eprintln!("[HID] set_led(0x{want_led:02X}) error: {e:#}"),
+                    }
+                }
+                if !sleeping {
+                    thread::sleep(USB_PRE_BULK_SETTLE);
                 }
             });
         }
