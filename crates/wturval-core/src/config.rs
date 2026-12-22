@@ -151,6 +151,8 @@ pub struct ButtonBinding {
 pub struct LcdCellConfig {
     pub label: String,
     pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -217,6 +219,7 @@ fn cell(label: &str, accent: &str) -> LcdCellConfig {
     LcdCellConfig {
         label: label.to_string(),
         accent: Some(accent.to_string()),
+        icon: None,
     }
 }
 

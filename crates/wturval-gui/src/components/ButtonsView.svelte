@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import ActionEditor from './ActionEditor.svelte';
   import LcdSeaPreview from './LcdSeaPreview.svelte';
+  import { pickCellIcon } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
   import type { Action } from '../lib/types';
@@ -323,11 +324,24 @@
     }
   }
 
-  function updateCell(idx: number, patch: { label?: string; accent?: string }): void {
+  function updateCell(idx: number, patch: { label?: string; accent?: string; icon?: string | null }): void {
     if (!layer || !layer.lcd_cells[idx]) return;
     if (patch.label !== undefined) layer.lcd_cells[idx].label = patch.label;
     if (patch.accent !== undefined) layer.lcd_cells[idx].accent = patch.accent;
+    if (patch.icon !== undefined) layer.lcd_cells[idx].icon = patch.icon;
     store.schedulePreview();
+  }
+
+  async function chooseCellIcon(idx: number): Promise<void> {
+    const picked = await pickCellIcon();
+    if (picked) {
+      updateCell(idx, { icon: picked });
+    }
+  }
+
+  function iconFileName(path: string | null | undefined): string {
+    if (!path) return '';
+    return path.split(/[\\/]/).pop() || path;
   }
 </script>
 
@@ -627,6 +641,29 @@
                 onclick={() => updateCell(activeCellIdx, { accent: color })}
               ></button>
             {/each}
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[rgba(130,88,62,0.28)]">
+            <span class="field-label mb-0 mr-auto">{t('cellIconLabel')}</span>
+            <button
+              type="button"
+              class="btn-secondary py-0.5 px-2 text-[11px]"
+              onclick={() => chooseCellIcon(activeCellIdx)}
+            >
+              {t('chooseIcon')}
+            </button>
+            {#if activeCell.icon}
+              <span class="mono text-[11px] text-[var(--text-secondary)] truncate max-w-[120px]">
+                {iconFileName(activeCell.icon)}
+              </span>
+              <button
+                type="button"
+                class="btn-ghost py-0.5 px-1.5 text-[var(--text-muted)] hover:text-[#ffb299]"
+                aria-label={t('clearIcon')}
+                onclick={() => updateCell(activeCellIdx, { icon: null })}
+              >
+                ×
+              </button>
+            {/if}
           </div>
         </div>
       {/if}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { readIconDataUrl } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import type { LcdCellConfig } from '../lib/types';
 
@@ -39,6 +40,21 @@
   let timerId: ReturnType<typeof setInterval> | null = null;
   let seaPhase = 0;
   let reduced = false;
+  let iconCache = $state<Record<string, string>>({});
+
+  $effect(() => {
+    for (const cell of cells) {
+      const p = cell.icon?.trim();
+      if (p && !(p in iconCache)) {
+        iconCache[p] = '';
+        void readIconDataUrl(p).then((url) => {
+          if (url) {
+            iconCache = { ...iconCache, [p]: url };
+          }
+        });
+      }
+    }
+  });
 
   const showBuoy = $derived(cellNumPx >= 1);
   const buoySize = $derived(Math.max(12, Math.min(20, Math.round(cellNumPx * 1.15))));
@@ -160,7 +176,15 @@
         onclick={() => onselect?.(idx)}
       >
         <span class="buoy-pill">
-          {#if showBuoy}
+          {#if cell.icon && iconCache[cell.icon]}
+            <img
+              src={iconCache[cell.icon]}
+              alt=""
+              class="buoy-icon"
+              style:width={`calc(${buoySize}px * var(--ds, 1))`}
+              style:height={`calc(${buoySize}px * var(--ds, 1))`}
+            />
+          {:else if showBuoy}
             <span
               class="buoy-dot mono"
               style:width={`calc(${buoySize}px * var(--ds, 1))`}
@@ -170,7 +194,7 @@
               {idx + 1}
             </span>
           {/if}
-          <span class="truncate">{cell.label || '—'}</span>
+          <span class="truncate">{cell.label || (cell.icon ? '' : '—')}</span>
           <span class="buoy-wl" aria-hidden="true"></span>
         </span>
       </button>
@@ -190,7 +214,15 @@
         onclick={() => onselect?.(realIdx)}
       >
         <span class="buoy-pill">
-          {#if showBuoy}
+          {#if cell.icon && iconCache[cell.icon]}
+            <img
+              src={iconCache[cell.icon]}
+              alt=""
+              class="buoy-icon"
+              style:width={`calc(${buoySize}px * var(--ds, 1))`}
+              style:height={`calc(${buoySize}px * var(--ds, 1))`}
+            />
+          {:else if showBuoy}
             <span
               class="buoy-dot mono"
               style:width={`calc(${buoySize}px * var(--ds, 1))`}
@@ -200,7 +232,7 @@
               {realIdx + 1}
             </span>
           {/if}
-          <span class="truncate">{cell.label || '—'}</span>
+          <span class="truncate">{cell.label || (cell.icon ? '' : '—')}</span>
           <span class="buoy-wl" aria-hidden="true"></span>
         </span>
       </button>

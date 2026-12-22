@@ -510,6 +510,42 @@ async fn pick_screensaver_folder() -> Option<String> {
 }
 
 #[tauri::command]
+async fn pick_cell_icon() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Иконки (PNG, SVG)", &["png", "svg"])
+            .pick_file()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+async fn read_icon_data_url(path: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = fs::read(&path).ok()?;
+        if bytes.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        let mime = if Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        {
+            "image/svg+xml"
+        } else {
+            "image/png"
+        };
+        Some(format!("data:{mime};base64,{}", BASE64.encode(bytes)))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
 async fn render_lcd_preview(
     profile_idx: usize,
     layer_idx: usize,
@@ -751,6 +787,8 @@ pub fn run() {
             stop_daemon,
             pick_screensaver_files,
             pick_screensaver_folder,
+            pick_cell_icon,
+            read_icon_data_url,
             render_lcd_preview,
             list_button_catalog,
             inspect_integrations,

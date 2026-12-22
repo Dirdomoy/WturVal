@@ -162,6 +162,16 @@ export async function pickScreensaverFolder(): Promise<string | null> {
   return invoke<string | null>('pick_screensaver_folder');
 }
 
+export async function pickCellIcon(): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>('pick_cell_icon');
+}
+
+export async function readIconDataUrl(path: string): Promise<string | null> {
+  if (!isTauri()) return null;
+  return invoke<string | null>('read_icon_data_url', { path });
+}
+
 export async function renderLcdPreview(
   profileIdx: number,
   layerIdx: number,

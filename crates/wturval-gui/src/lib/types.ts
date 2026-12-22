@@ -71,6 +71,7 @@ export interface ButtonBinding {
 export interface LcdCellConfig {
   label: string;
   accent: string | null;
+  icon?: string | null;
 }
 
 export interface LayerConfig {

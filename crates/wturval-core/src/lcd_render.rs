@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 
 use crate::config::{LayerConfig, LcdConfig, LcdStatusPosition, LcdTheme, ProfileConfig};
 use crate::lcd::{scale_rgb_to_bgr565, LCD_HEIGHT, LCD_WIDTH};
@@ -28,6 +31,7 @@ pub struct CellView {
     pub label: String,
     pub accent_rgb: [u8; 3],
     pub active: bool,
+    pub icon_path: Option<String>,
 }
 
 pub fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
@@ -58,6 +62,7 @@ pub fn cells_from_layer(layer: &LayerConfig) -> [CellView; 12] {
             label: cfg.map(|c| c.label.clone()).unwrap_or_default(),
             accent_rgb: parse_hex_rgb(cfg.and_then(|c| c.accent.as_deref()), [59, 130, 246]),
             active: false,
+            icon_path: cfg.and_then(|c| c.icon.clone()).filter(|s| !s.trim().is_empty()),
         }
     })
 }
@@ -308,6 +313,92 @@ fn draw_badge_mode(
     x - 5.0
 }
 
+fn load_cell_icon_pixmap(path: &str, target_px: u32) -> Option<Arc<Pixmap>> {
+    type IconCache = Mutex<HashMap<(String, u32, u64), Option<Arc<Pixmap>>>>;
+    static CACHE: OnceLock<IconCache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    let mtime = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = (path.to_string(), target_px, mtime);
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+
+    let rendered = decode_icon_pixmap(path, target_px).map(Arc::new);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, rendered.clone());
+    }
+    rendered
+}
+
+fn decode_icon_pixmap(path: &str, target_px: u32) -> Option<Pixmap> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut out = Pixmap::new(target_px, target_px)?;
+    let is_svg = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+
+    if is_svg {
+        let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
+        let sz = tree.size();
+        if sz.width() <= 0.0 || sz.height() <= 0.0 {
+            return None;
+        }
+        let scale = (target_px as f32 / sz.width()).min(target_px as f32 / sz.height());
+        let tx = (target_px as f32 - sz.width() * scale) * 0.5;
+        let ty = (target_px as f32 - sz.height() * scale) * 0.5;
+        let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
+        resvg::render(&tree, transform, &mut out.as_mut());
+        return Some(out);
+    }
+
+    let img = image::load_from_memory(&bytes).ok()?;
+    let resized = img.resize(target_px, target_px, image::imageops::FilterType::Lanczos3);
+    let rgba = resized.to_rgba8();
+    let (rw, rh) = rgba.dimensions();
+    let ox = ((target_px - rw) / 2) as usize;
+    let oy = ((target_px - rh) / 2) as usize;
+    let dst = out.data_mut();
+    for y in 0..rh as usize {
+        for x in 0..rw as usize {
+            let p = rgba.get_pixel(x as u32, y as u32).0;
+            let a = p[3] as u16;
+            let di = ((oy + y) * (target_px as usize) + (ox + x)) * 4;
+            // tiny-skia expects premultiplied RGBA
+            dst[di] = ((p[0] as u16 * a + 127) / 255) as u8;
+            dst[di + 1] = ((p[1] as u16 * a + 127) / 255) as u8;
+            dst[di + 2] = ((p[2] as u16 * a + 127) / 255) as u8;
+            dst[di + 3] = p[3];
+        }
+    }
+    Some(out)
+}
+
+fn draw_icon_pixmap(pixmap: &mut Pixmap, icon: &Pixmap, x: f32, y: f32) {
+    pixmap.draw_pixmap(
+        x.round() as i32,
+        y.round() as i32,
+        icon.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
 fn render_grid_pixmap(
     status: &HudStatus,
     cells: &[CellView; 12],
@@ -533,14 +624,32 @@ fn render_admiralty_pixmap(
         let y = top_y0 + (row as f32) * (card_h + row_gap);
         let [ar, ag, ab] = cell.accent_rgb;
 
+        let icon_px = if cell.label.is_empty() {
+            28u32
+        } else {
+            buoy_d.clamp(18.0, 26.0).round() as u32
+        };
+        let icon = cell
+            .icon_path
+            .as_deref()
+            .and_then(|p| load_cell_icon_pixmap(p, icon_px));
+        let has_icon = icon.is_some();
+        let left_badge_w = if has_icon {
+            icon_px as f32
+        } else if show_buoy {
+            buoy_d
+        } else {
+            0.0
+        };
+
         let pad_l = 4.0f32;
         let pad_r = 10.0f32;
-        let gap = if show_buoy && !cell.label.is_empty() {
+        let gap = if (has_icon || show_buoy) && !cell.label.is_empty() {
             6.0
         } else {
             0.0
         };
-        let avail_text_w = (card_w - pad_l - pad_r - buoy_d - gap).max(20.0);
+        let avail_text_w = (card_w - pad_l - pad_r - left_badge_w - gap).max(20.0);
         let mut font_px = base_label_px;
         if !cell.label.is_empty() && measure_text_width(font.as_ref(), &cell.label, font_px) > avail_text_w {
             font_px = (base_label_px - 3.5).max(10.0);
@@ -581,7 +690,16 @@ fn render_admiralty_pixmap(
         }
 
         let mut cursor_x = pill_x + pad_l;
-        if show_buoy {
+        if let Some(ref ic) = icon {
+            let ix = if cell.label.is_empty() {
+                pill_x + (pill_w - icon_px as f32) * 0.5
+            } else {
+                cursor_x
+            };
+            let iy = pill_y + (pill_h - icon_px as f32) * 0.5;
+            draw_icon_pixmap(&mut pixmap, ic, ix, iy);
+            cursor_x += icon_px as f32 + gap;
+        } else if show_buoy {
             let b_r = buoy_d * 0.5;
             let bcx = cursor_x + b_r;
             let bcy = pill_y + pill_h * 0.5;
@@ -806,6 +924,21 @@ fn render_classic_pixmap(
             );
         }
 
+        let icon_px = if cell.label.is_empty() { 28u32 } else { 20u32 };
+        let icon = cell
+            .icon_path
+            .as_deref()
+            .and_then(|p| load_cell_icon_pixmap(p, icon_px));
+        if let Some(ref ic) = icon {
+            let ix = x + (card_w - icon_px as f32) * 0.5;
+            let iy = if cell.label.is_empty() {
+                y + (card_h - icon_px as f32) * 0.5 + 1.0
+            } else {
+                y + 7.0
+            };
+            draw_icon_pixmap(&mut pixmap, ic, ix, iy);
+        }
+
         if !cell.label.is_empty() {
             let mut font_px = base_label_px;
             let max_w = card_w - 12.0;
@@ -814,7 +947,8 @@ fn render_classic_pixmap(
             }
             let w = measure_text_width(font.as_ref(), &cell.label, font_px);
             let tx = x + ((card_w - w) * 0.5).max(5.0);
-            let label_y = y + 36.0 + (font_px * 0.32);
+            let base_y = if icon.is_some() { y + 40.0 } else { y + 36.0 };
+            let label_y = base_y + (font_px * 0.32);
             draw_text(
                 &mut pixmap,
                 font.as_ref(),
@@ -1229,5 +1363,47 @@ mod tests {
             max_len < 12_000,
             "engraved 1-bit Admiralty frame should stay compact, got {max_len}"
         );
+    }
+
+    #[test]
+    fn test_render_grid_with_svg_and_png_icons() {
+        let dir = std::env::temp_dir().join("wturval_icon_test");
+        let _ = fs::create_dir_all(&dir);
+        let svg_path = dir.join("test_icon.svg");
+        let png_path = dir.join("test_icon.png");
+
+        fs::write(
+            &svg_path,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ECCF68"/></svg>"##,
+        )
+        .unwrap();
+
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([78, 168, 155, 255]));
+        img.save(&png_path).unwrap();
+
+        let mut cfg = AppConfig::default_starter();
+        cfg.profiles[0].layers[0].lcd_cells[0].icon =
+            Some(svg_path.to_string_lossy().to_string());
+        cfg.profiles[0].layers[0].lcd_cells[1].icon =
+            Some(png_path.to_string_lossy().to_string());
+        cfg.profiles[0].layers[0].lcd_cells[1].label.clear();
+
+        let profile = &cfg.profiles[0];
+        let status = hud_status_from_profile(profile, 0, true);
+        let cells = cells_from_layer(&profile.layers[0]);
+
+        for theme in [LcdTheme::Admiralty, LcdTheme::Classic] {
+            let lcd_cfg = LcdConfig {
+                theme,
+                ..LcdConfig::default()
+            };
+            let bmp = render_grid_with_cfg_at(&status, &cells, &lcd_cfg, 0.7, 0.0).unwrap();
+            assert_eq!(bmp.len(), LCD_PIXEL_COUNT);
+            let packets = encode_frame_packets(&bmp).unwrap();
+            assert_eq!(packets.len(), 1);
+            assert!(packets[0].len() <= HEADER_SIZE + MAX_COMPRESSED_SIZE);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

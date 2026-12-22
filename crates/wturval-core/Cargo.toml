@@ -12,6 +12,7 @@ hidapi = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 miniz_oxide = "0.8"
 nusb = "0.1"
+resvg = { version = "0.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 tiny-skia = "0.11"
 toml = "0.8"

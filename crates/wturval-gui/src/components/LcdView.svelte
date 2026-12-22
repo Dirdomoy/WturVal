@@ -1,7 +1,7 @@
 <script lang="ts">
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
-  import { pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
+  import { pickCellIcon, pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
   import type { LcdStatusPosition, LcdTheme } from '../lib/types';
@@ -63,6 +63,20 @@
   function removeScreensaverPath(idx: number): void {
     if (!cfg) return;
     cfg.screensaver.paths.splice(idx, 1);
+  }
+
+  async function chooseCellIcon(): Promise<void> {
+    if (!selectedCell) return;
+    const picked = await pickCellIcon();
+    if (picked) {
+      selectedCell.icon = picked;
+      store.schedulePreview(40);
+    }
+  }
+
+  function iconFileName(path: string | null | undefined): string {
+    if (!path) return '';
+    return path.split(/[\\/]/).pop() || path;
   }
 
   function applyLiveBrightness(): void {
@@ -161,6 +175,30 @@
           >
             {t('clear')}
           </button>
+          <div class="w-full flex flex-wrap items-center gap-2 pt-1">
+            <span class="field-label mb-0">{t('cellIconLabel')}:</span>
+            <button type="button" class="btn-secondary py-1 px-2.5 text-[11.5px]" onclick={chooseCellIcon}>
+              {t('chooseIcon')}
+            </button>
+            {#if selectedCell.icon}
+              <span class="mono text-[11.5px] text-[var(--text-secondary)] truncate max-w-[220px]">
+                {iconFileName(selectedCell.icon)}
+              </span>
+              <button
+                type="button"
+                class="btn-ghost py-0.5 px-1.5 text-[var(--text-muted)] hover:text-[#ffb299]"
+                aria-label={t('clearIcon')}
+                onclick={() => {
+                  selectedCell.icon = null;
+                  store.schedulePreview(40);
+                }}
+              >
+                ×
+              </button>
+            {:else}
+              <span class="text-[11.5px] text-[var(--text-muted)]">{t('noIconSelected')}</span>
+            {/if}
+          </div>
         </div>
       {/if}
     </section>
