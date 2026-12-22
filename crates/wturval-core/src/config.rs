@@ -146,6 +146,10 @@ pub struct ButtonBinding {
     pub long: Option<Action>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct LcdCellConfig {
@@ -153,6 +157,8 @@ pub struct LcdCellConfig {
     pub accent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub icon_bg: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -220,6 +226,7 @@ fn cell(label: &str, accent: &str) -> LcdCellConfig {
         label: label.to_string(),
         accent: Some(accent.to_string()),
         icon: None,
+        icon_bg: false,
     }
 }
 

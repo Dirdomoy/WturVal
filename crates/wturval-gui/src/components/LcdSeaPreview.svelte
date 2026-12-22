@@ -177,13 +177,28 @@
       >
         <span class="buoy-pill">
           {#if cell.icon && iconCache[cell.icon]}
-            <img
-              src={iconCache[cell.icon]}
-              alt=""
-              class="buoy-icon"
-              style:width={`calc(${buoySize}px * var(--ds, 1))`}
-              style:height={`calc(${buoySize}px * var(--ds, 1))`}
-            />
+            {#if cell.icon_bg}
+              <span
+                class="buoy-dot"
+                style:width={`calc(${buoySize}px * var(--ds, 1))`}
+                style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              >
+                <img
+                  src={iconCache[cell.icon]}
+                  alt=""
+                  class="buoy-icon"
+                  style="width: 68%; height: 68%;"
+                />
+              </span>
+            {:else}
+              <img
+                src={iconCache[cell.icon]}
+                alt=""
+                class="buoy-icon"
+                style:width={`calc(${buoySize}px * var(--ds, 1))`}
+                style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              />
+            {/if}
           {:else if showBuoy}
             <span
               class="buoy-dot mono"
@@ -215,13 +230,28 @@
       >
         <span class="buoy-pill">
           {#if cell.icon && iconCache[cell.icon]}
-            <img
-              src={iconCache[cell.icon]}
-              alt=""
-              class="buoy-icon"
-              style:width={`calc(${buoySize}px * var(--ds, 1))`}
-              style:height={`calc(${buoySize}px * var(--ds, 1))`}
-            />
+            {#if cell.icon_bg}
+              <span
+                class="buoy-dot"
+                style:width={`calc(${buoySize}px * var(--ds, 1))`}
+                style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              >
+                <img
+                  src={iconCache[cell.icon]}
+                  alt=""
+                  class="buoy-icon"
+                  style="width: 68%; height: 68%;"
+                />
+              </span>
+            {:else}
+              <img
+                src={iconCache[cell.icon]}
+                alt=""
+                class="buoy-icon"
+                style:width={`calc(${buoySize}px * var(--ds, 1))`}
+                style:height={`calc(${buoySize}px * var(--ds, 1))`}
+              />
+            {/if}
           {:else if showBuoy}
             <span
               class="buoy-dot mono"

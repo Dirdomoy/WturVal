@@ -32,6 +32,7 @@ pub struct CellView {
     pub accent_rgb: [u8; 3],
     pub active: bool,
     pub icon_path: Option<String>,
+    pub icon_bg: bool,
 }
 
 pub fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
@@ -63,6 +64,7 @@ pub fn cells_from_layer(layer: &LayerConfig) -> [CellView; 12] {
             accent_rgb: parse_hex_rgb(cfg.and_then(|c| c.accent.as_deref()), [59, 130, 246]),
             active: false,
             icon_path: cfg.and_then(|c| c.icon.clone()).filter(|s| !s.trim().is_empty()),
+            icon_bg: cfg.is_some_and(|c| c.icon_bg),
         }
     })
 }
@@ -121,6 +123,40 @@ fn load_system_font_bytes() -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+fn load_system_bold_font_bytes() -> Option<&'static [u8]> {
+    static BOLD_FONT: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    BOLD_FONT
+        .get_or_init(|| {
+            let candidates: &[&str] = if cfg!(windows) {
+                &[
+                    r"C:\Windows\Fonts\segoeuib.ttf",
+                    r"C:\Windows\Fonts\arialbd.ttf",
+                    r"C:\Windows\Fonts\tahomabd.ttf",
+                ]
+            } else if cfg!(target_os = "macos") {
+                &[
+                    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                    "/System/Library/Fonts/Helvetica.ttc",
+                ]
+            } else {
+                &[
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                ]
+            };
+            for path_str in candidates {
+                let p = Path::new(path_str);
+                if p.exists() {
+                    if let Ok(bytes) = fs::read(p) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            None
+        })
+        .as_deref()
 }
 
 fn fill_rounded_rect_aa(
@@ -197,7 +233,7 @@ fn draw_text(
     px: f32,
     rgb: [u8; 3],
 ) {
-    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, false);
+    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, None);
 }
 
 fn draw_text_crisp(
@@ -209,7 +245,7 @@ fn draw_text_crisp(
     px: f32,
     rgb: [u8; 3],
 ) {
-    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, true);
+    draw_text_mode(pixmap, font, text, [x, baseline_y], px, rgb, Some(0.45));
 }
 
 fn draw_text_mode(
@@ -219,7 +255,7 @@ fn draw_text_mode(
     pos: [f32; 2],
     px: f32,
     rgb: [u8; 3],
-    crisp: bool,
+    crisp_threshold: Option<f32>,
 ) {
     let [x, baseline_y] = pos;
     let Some(f) = font else {
@@ -257,8 +293,8 @@ fn draw_text_mode(
             let ox = bounds.min.x.floor() as i32;
             let oy = bounds.min.y.floor() as i32;
             outlined.draw(|gx, gy, cov| {
-                if crisp {
-                    if cov >= 0.45 {
+                if let Some(th) = crisp_threshold {
+                    if cov >= th {
                         blend_pixel(pixmap, ox + (gx as i32), oy + (gy as i32), rgb, 1.0);
                     }
                 } else {
@@ -309,7 +345,15 @@ fn draw_badge_mode(
     let w = text_w + 12.0;
     let x = right_x - w;
     fill_rounded_rect_aa(pixmap, [x, y, w, 18.0], 4.0, bg, !crisp);
-    draw_text_mode(pixmap, font, text, [x + 6.0, y + 13.0], 12.0, fg, crisp);
+    draw_text_mode(
+        pixmap,
+        font,
+        text,
+        [x + 6.0, y + 13.0],
+        12.0,
+        fg,
+        if crisp { Some(0.45) } else { None },
+    );
     x - 5.0
 }
 
@@ -592,6 +636,8 @@ fn render_admiralty_pixmap(
     let font = font_bytes
         .as_deref()
         .and_then(|b| FontRef::try_from_slice(b).ok());
+    let bold_font = load_system_bold_font_bytes()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
 
     let card_w = 97.0f32;
     let card_h = 55.0f32;
@@ -624,10 +670,20 @@ fn render_admiralty_pixmap(
         let y = top_y0 + (row as f32) * (card_h + row_gap);
         let [ar, ag, ab] = cell.accent_rgb;
 
-        let icon_px = if cell.label.is_empty() {
-            28u32
+        let (badge_d, icon_px) = if cell.icon_bg {
+            let bd = if cell.label.is_empty() {
+                30.0f32
+            } else {
+                buoy_d.clamp(18.0, 28.0)
+            };
+            (bd, (bd * 0.68).round().max(12.0) as u32)
         } else {
-            buoy_d.clamp(18.0, 26.0).round() as u32
+            let bd = if cell.label.is_empty() {
+                28.0f32
+            } else {
+                buoy_d.clamp(18.0, 26.0)
+            };
+            (bd, bd.round() as u32)
         };
         let icon = cell
             .icon_path
@@ -635,7 +691,7 @@ fn render_admiralty_pixmap(
             .and_then(|p| load_cell_icon_pixmap(p, icon_px));
         let has_icon = icon.is_some();
         let left_badge_w = if has_icon {
-            icon_px as f32
+            badge_d
         } else if show_buoy {
             buoy_d
         } else {
@@ -658,7 +714,7 @@ fn render_admiralty_pixmap(
             }
         }
         let pill_w = card_w - 4.0;
-        let pill_h = (buoy_d.max(font_px + 4.0) + 8.0).clamp(28.0, 38.0);
+        let pill_h = (buoy_d.max(left_badge_w).max(font_px + 4.0) + 8.0).clamp(28.0, 38.0);
         let pill_x = x + 2.0;
         let pill_y = y + (card_h - pill_h) * 0.5;
         let pill_r = pill_h * 0.5;
@@ -691,14 +747,19 @@ fn render_admiralty_pixmap(
 
         let mut cursor_x = pill_x + pad_l;
         if let Some(ref ic) = icon {
-            let ix = if cell.label.is_empty() {
-                pill_x + (pill_w - icon_px as f32) * 0.5
+            let bcx = if cell.label.is_empty() {
+                pill_x + pill_w * 0.5
             } else {
-                cursor_x
+                cursor_x + badge_d * 0.5
             };
-            let iy = pill_y + (pill_h - icon_px as f32) * 0.5;
+            let bcy = pill_y + pill_h * 0.5;
+            if cell.icon_bg {
+                fill_circle_crisp(&mut pixmap, bcx, bcy, badge_d * 0.5, Color::from_rgba8(ar, ag, ab, 255));
+            }
+            let ix = bcx - (icon_px as f32) * 0.5;
+            let iy = bcy - (icon_px as f32) * 0.5;
             draw_icon_pixmap(&mut pixmap, ic, ix, iy);
-            cursor_x += icon_px as f32 + gap;
+            cursor_x += badge_d + gap;
         } else if show_buoy {
             let b_r = buoy_d * 0.5;
             let bcx = cursor_x + b_r;
@@ -713,15 +774,18 @@ fn render_admiralty_pixmap(
             };
             let num_str = cell.key_num.to_string();
             let draw_num_px = num_px.min(buoy_d * 0.68);
-            let nw = measure_text_width(font.as_ref(), &num_str, draw_num_px);
-            draw_text_crisp(
+            let num_font = bold_font.as_ref().or(font.as_ref());
+            let nw = measure_text_width(num_font, &num_str, draw_num_px);
+            let nx = (bcx - nw * 0.5).round();
+            let ny = (bcy + draw_num_px * 0.35).round();
+            draw_text_mode(
                 &mut pixmap,
-                font.as_ref(),
+                num_font,
                 &num_str,
-                bcx - nw * 0.5,
-                bcy + draw_num_px * 0.35,
+                [nx, ny],
                 draw_num_px,
                 num_ink,
+                Some(0.35),
             );
             cursor_x += buoy_d + gap;
         }
@@ -924,19 +988,33 @@ fn render_classic_pixmap(
             );
         }
 
-        let icon_px = if cell.label.is_empty() { 28u32 } else { 20u32 };
+        let (badge_d, icon_px) = if cell.icon_bg {
+            let bd = if cell.label.is_empty() { 30.0f32 } else { 22.0f32 };
+            (bd, (bd * 0.68).round().max(12.0) as u32)
+        } else {
+            let px = if cell.label.is_empty() { 28u32 } else { 20u32 };
+            (px as f32, px)
+        };
         let icon = cell
             .icon_path
             .as_deref()
             .and_then(|p| load_cell_icon_pixmap(p, icon_px));
         if let Some(ref ic) = icon {
-            let ix = x + (card_w - icon_px as f32) * 0.5;
-            let iy = if cell.label.is_empty() {
-                y + (card_h - icon_px as f32) * 0.5 + 1.0
+            let bcx = x + card_w * 0.5;
+            let bcy = if cell.label.is_empty() {
+                y + card_h * 0.5 + 1.0
             } else {
-                y + 7.0
+                y + 7.0 + badge_d * 0.5
             };
-            draw_icon_pixmap(&mut pixmap, ic, ix, iy);
+            if cell.icon_bg {
+                fill_circle_crisp(&mut pixmap, bcx, bcy, badge_d * 0.5, Color::from_rgba8(ar, ag, ab, 255));
+            }
+            draw_icon_pixmap(
+                &mut pixmap,
+                ic,
+                bcx - (icon_px as f32) * 0.5,
+                bcy - (icon_px as f32) * 0.5,
+            );
         }
 
         if !cell.label.is_empty() {
@@ -1374,7 +1452,7 @@ mod tests {
 
         fs::write(
             &svg_path,
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ECCF68"/></svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="#000000"/></svg>"##,
         )
         .unwrap();
 
@@ -1384,6 +1462,8 @@ mod tests {
         let mut cfg = AppConfig::default_starter();
         cfg.profiles[0].layers[0].lcd_cells[0].icon =
             Some(svg_path.to_string_lossy().to_string());
+        cfg.profiles[0].layers[0].lcd_cells[0].icon_bg = true;
+        cfg.profiles[0].layers[0].lcd_cells[0].accent = Some("#4EA89B".to_string());
         cfg.profiles[0].layers[0].lcd_cells[1].icon =
             Some(png_path.to_string_lossy().to_string());
         cfg.profiles[0].layers[0].lcd_cells[1].label.clear();
@@ -1397,6 +1477,16 @@ mod tests {
                 theme,
                 ..LcdConfig::default()
             };
+            let pixmap = render_grid_pixmap_at(&status, &cells, &lcd_cfg, 0.0).unwrap();
+            let has_accent_bg = pixmap
+                .pixels()
+                .iter()
+                .any(|p| p.red() == 78 && p.green() == 168 && p.blue() == 155);
+            assert!(
+                has_accent_bg,
+                "theme={theme:?} should render buoy accent background behind black icon"
+            );
+
             let bmp = render_grid_with_cfg_at(&status, &cells, &lcd_cfg, 0.7, 0.0).unwrap();
             assert_eq!(bmp.len(), LCD_PIXEL_COUNT);
             let packets = encode_frame_packets(&bmp).unwrap();

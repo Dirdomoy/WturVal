@@ -72,6 +72,7 @@ export interface LcdCellConfig {
   label: string;
   accent: string | null;
   icon?: string | null;
+  icon_bg?: boolean;
 }
 
 export interface LayerConfig {

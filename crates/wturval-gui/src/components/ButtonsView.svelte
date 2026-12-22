@@ -324,11 +324,12 @@
     }
   }
 
-  function updateCell(idx: number, patch: { label?: string; accent?: string; icon?: string | null }): void {
+  function updateCell(idx: number, patch: { label?: string; accent?: string; icon?: string | null; icon_bg?: boolean }): void {
     if (!layer || !layer.lcd_cells[idx]) return;
     if (patch.label !== undefined) layer.lcd_cells[idx].label = patch.label;
     if (patch.accent !== undefined) layer.lcd_cells[idx].accent = patch.accent;
     if (patch.icon !== undefined) layer.lcd_cells[idx].icon = patch.icon;
+    if (patch.icon_bg !== undefined) layer.lcd_cells[idx].icon_bg = patch.icon_bg;
     store.schedulePreview();
   }
 
@@ -662,6 +663,14 @@
                 onclick={() => updateCell(activeCellIdx, { icon: null })}
               >
                 ×
+              </button>
+              <button
+                type="button"
+                class={['seg-btn py-0.5 px-2 text-[11px] ml-auto', { active: Boolean(activeCell.icon_bg) }]}
+                aria-pressed={Boolean(activeCell.icon_bg)}
+                onclick={() => updateCell(activeCellIdx, { icon_bg: !activeCell.icon_bg })}
+              >
+                {t('cellIconBg')}
               </button>
             {/if}
           </div>

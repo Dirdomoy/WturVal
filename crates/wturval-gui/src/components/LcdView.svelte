@@ -195,6 +195,17 @@
               >
                 ×
               </button>
+              <button
+                type="button"
+                class={['seg-btn py-0.5 px-2.5 text-[11.5px]', { active: Boolean(selectedCell.icon_bg) }]}
+                aria-pressed={Boolean(selectedCell.icon_bg)}
+                onclick={() => {
+                  selectedCell.icon_bg = !selectedCell.icon_bg;
+                  store.schedulePreview(40);
+                }}
+              >
+                {t('cellIconBg')}
+              </button>
             {:else}
               <span class="text-[11.5px] text-[var(--text-muted)]">{t('noIconSelected')}</span>
             {/if}
