@@ -1,6 +1,7 @@
 <script lang="ts">
   import HelpTip from './HelpTip.svelte';
   import KeyCapture from './KeyCapture.svelte';
+  import { t, type MessageKey } from '../lib/i18n.svelte';
   import type { Action, MacroStep } from '../lib/types';
 
   interface Props {
@@ -12,20 +13,20 @@
 
   let { label, action, layerCount, onchange }: Props = $props();
 
-  const ACTION_TYPES: { value: Action['type']; label: string }[] = [
-    { value: 'none', label: 'Не назначено' },
-    { value: 'key', label: 'Клавиша' },
-    { value: 'combo', label: 'Сочетание клавиш' },
-    { value: 'macro', label: 'Макрос' },
-    { value: 'mouse_click', label: 'Клик мыши' },
-    { value: 'next_layer', label: 'Следующий слой' },
-    { value: 'switch_layer', label: 'Переключить на слой' },
-    { value: 'toggle_lock_rotation', label: 'Блокировка вращения' },
-    { value: 'toggle_lock_translation', label: 'Блокировка перемещения' },
-    { value: 'toggle_dominant_axis', label: 'Только 1 ось (Доминантная)' },
-    { value: 'toggle_led', label: 'Подсветка мыши' },
-    { value: 'cycle_speed', label: 'Переключить скорость' },
-    { value: 'open_config', label: 'Открыть окно WturVal' },
+  const ACTION_TYPES: { value: Action['type']; key: MessageKey }[] = [
+    { value: 'none', key: 'actTypeNone' },
+    { value: 'key', key: 'actTypeKey' },
+    { value: 'combo', key: 'actTypeCombo' },
+    { value: 'macro', key: 'actTypeMacro' },
+    { value: 'mouse_click', key: 'actTypeMouseClick' },
+    { value: 'next_layer', key: 'actTypeNextLayer' },
+    { value: 'switch_layer', key: 'actTypeSwitchLayer' },
+    { value: 'toggle_lock_rotation', key: 'actTypeLockRot' },
+    { value: 'toggle_lock_translation', key: 'actTypeLockTrans' },
+    { value: 'toggle_dominant_axis', key: 'actTypeDomAxis' },
+    { value: 'toggle_led', key: 'actTypeToggleLed' },
+    { value: 'cycle_speed', key: 'actTypeCycleSpeed' },
+    { value: 'open_config', key: 'actTypeOpenConfig' },
   ];
 
   const MODIFIERS = ['Ctrl', 'Shift', 'Alt', 'Win'];
@@ -119,22 +120,22 @@
         class="text-[11px] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors"
         onclick={() => onchange(null)}
       >
-        Очистить
+        {t('clear')}
       </button>
     {/if}
   </div>
 
   <select class="field" value={currentType} onchange={handleTypeChange}>
     {#each ACTION_TYPES as item}
-      <option value={item.value}>{item.label}</option>
+      <option value={item.value}>{t(item.key)}</option>
     {/each}
   </select>
 
   {#if action?.type === 'key'}
     <div>
       <div class="flex items-center gap-1.5 mb-1">
-        <label class="field-label mb-0" for={`key-${label}`}>Клавиша</label>
-        <HelpTip text="Нажмите на поле, затем нажмите нужную клавишу на клавиатуре (работает при любой раскладке). Чтобы отменить, кликните в сторону." />
+        <label class="field-label mb-0" for={`key-${label}`}>{t('keyLabel')}</label>
+        <HelpTip text={t('keyHelp')} />
       </div>
       <KeyCapture
         id={`key-${label}`}
@@ -162,8 +163,8 @@
       </div>
       <div>
         <div class="flex items-center gap-1.5 mb-1">
-          <label class="field-label mb-0" for={`combo-${label}`}>Основная клавиша</label>
-          <HelpTip text="Нажмите на поле и затем нужную клавишу или сразу всё сочетание (например, Ctrl+Shift+S). Кнопки выше позволяют добавить или снять модификатор вручную." />
+          <label class="field-label mb-0" for={`combo-${label}`}>{t('mainKeyLabel')}</label>
+          <HelpTip text={t('mainKeyHelp')} />
         </div>
         <KeyCapture
           id={`combo-${label}`}
@@ -181,7 +182,7 @@
     </div>
   {:else if action?.type === 'mouse_click'}
     <div class="seg-group">
-      {#each [['left', 'ЛКМ'], ['middle', 'СКМ'], ['right', 'ПКМ']] as [btn, title]}
+      {#each [['left', t('mouseLmb')], ['middle', t('mouseMmb')], ['right', t('mouseRmb')]] as [btn, title]}
           <button
             type="button"
             class={['seg-btn', { active: action.button === btn }]}
@@ -193,7 +194,7 @@
     </div>
   {:else if action?.type === 'switch_layer'}
     <div>
-      <label class="field-label" for={`layer-${label}`}>Слой</label>
+      <label class="field-label" for={`layer-${label}`}>{t('layer')}</label>
       <select
         id={`layer-${label}`}
         class="field"
@@ -205,7 +206,7 @@
           })}
       >
         {#each Array.from({ length: Math.max(1, layerCount) }, (_, i) => i) as idx}
-          <option value={idx}>Слой {idx + 1}</option>
+          <option value={idx}>{t('actionSwitchLayerN', { n: idx + 1 })}</option>
         {/each}
       </select>
     </div>
@@ -214,7 +215,7 @@
       {#each action.steps as step, idx}
         <div class="flex items-center gap-1.5">
           {#if step.step === 'key'}
-            <span class="badge badge-muted w-14 justify-center">Клавиша</span>
+            <span class="badge badge-muted w-14 justify-center">{t('macroBadgeKey')}</span>
             <KeyCapture
               compact
               mode="key"
@@ -222,7 +223,7 @@
               oncaptureKey={(key) => updateStep(idx, { step: 'key', key })}
             />
           {:else if step.step === 'combo'}
-            <span class="badge badge-accent w-14 justify-center">Комбо</span>
+            <span class="badge badge-accent w-14 justify-center">{t('macroBadgeCombo')}</span>
             <KeyCapture
               compact
               mode="combo"
@@ -231,7 +232,7 @@
                 updateStep(idx, { step: 'combo', keys: [...mods, mainKey] })}
             />
           {:else}
-            <span class="badge badge-warn w-14 justify-center">Пауза</span>
+            <span class="badge badge-warn w-14 justify-center">{t('macroBadgeDelay')}</span>
             <input
               class="field flex-1 tabular-nums"
               type="number"
@@ -245,12 +246,12 @@
                   ms: Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0),
                 })}
             />
-            <span class="text-[11px] text-[var(--text-muted)]">мс</span>
+            <span class="text-[11px] text-[var(--text-muted)]">{t('macroMs')}</span>
           {/if}
           <button
             type="button"
             class="btn-ghost px-2 py-1 text-[var(--text-muted)] hover:text-[var(--danger)]"
-            aria-label="Удалить шаг"
+            aria-label={t('macroDeleteStepAria')}
             onclick={() => removeStep(idx)}
           >
             ×
@@ -259,13 +260,13 @@
       {/each}
       <div class="flex flex-wrap gap-1.5 pt-1">
         <button type="button" class="btn-secondary text-[11.5px] py-1 px-2" onclick={() => addStep('key')}>
-          + Клавиша
+          {t('macroAddKey')}
         </button>
         <button type="button" class="btn-secondary text-[11.5px] py-1 px-2" onclick={() => addStep('combo')}>
-          + Комбо
+          {t('macroAddCombo')}
         </button>
         <button type="button" class="btn-secondary text-[11.5px] py-1 px-2" onclick={() => addStep('delay')}>
-          + Пауза
+          {t('macroAddDelay')}
         </button>
       </div>
     </div>

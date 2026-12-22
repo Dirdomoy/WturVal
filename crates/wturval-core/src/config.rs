@@ -191,9 +191,15 @@ impl ProfileConfig {
     }
 }
 
+fn default_language() -> String {
+    "ru".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    #[serde(default = "default_language")]
+    pub language: String,
     pub lcd: LcdConfig,
     pub screensaver: ScreensaverConfig,
     pub long_press_ms: u64,
@@ -528,6 +534,7 @@ impl AppConfig {
         };
 
         Self {
+            language: default_language(),
             lcd: LcdConfig::default(),
             screensaver: ScreensaverConfig::default(),
             long_press_ms: 450,
@@ -604,5 +611,23 @@ mod tests {
         assert_eq!(g_prof.effective_udp_port(parsed.udp_port), 38414);
         assert_eq!(parsed.match_profile(Some("notepad.exe")).name, "Desktop");
         assert_eq!(parsed.match_profile(None).name, "Desktop");
+    }
+
+    #[test]
+    fn test_toml_custom_curve_and_language_roundtrip() {
+        let mut cfg = AppConfig::default_starter();
+        cfg.language = "en".to_string();
+        cfg.profiles[0].axis.curve = crate::pipeline::ResponseCurve::Custom {
+            points: vec![[0.25, 0.1], [0.7, 0.85]],
+        };
+        let toml_text = cfg.to_toml_string().unwrap();
+        let parsed = AppConfig::from_toml_str(&toml_text).unwrap();
+        assert_eq!(parsed.language, "en");
+        assert_eq!(parsed.profiles[0].axis.curve, cfg.profiles[0].axis.curve);
+
+        // Missing language defaults to "ru"
+        let stripped = toml_text.replacen("language = \"en\"\n", "", 1);
+        let fallback = AppConfig::from_toml_str(&stripped).unwrap();
+        assert_eq!(fallback.language, "ru");
     }
 }

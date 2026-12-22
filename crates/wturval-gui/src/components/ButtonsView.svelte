@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import ActionEditor from './ActionEditor.svelte';
   import LcdSeaPreview from './LcdSeaPreview.svelte';
+  import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
   import type { Action } from '../lib/types';
 
@@ -282,32 +283,32 @@
   }
 
   function formatActionSummary(action: Action | null | undefined): string {
-    if (!action || action.type === 'none') return 'Не назначено';
+    if (!action || action.type === 'none') return t('actionNone');
     switch (action.type) {
       case 'key':
         return action.key;
       case 'combo':
         return action.keys.join('+');
       case 'macro':
-        return `Макрос (${action.steps.length} шагов)`;
+        return t('actionMacroSummary', { n: action.steps.length });
       case 'mouse_click':
-        return `Мышь: ${action.button}`;
+        return t('actionMouseSummary', { btn: action.button });
       case 'next_layer':
-        return 'Следующий слой';
+        return t('actionNextLayer');
       case 'switch_layer':
-        return `Слой ${action.index + 1}`;
+        return t('actionSwitchLayerN', { n: action.index + 1 });
       case 'toggle_lock_rotation':
-        return 'Блок вращения';
+        return t('actionLockRot');
       case 'toggle_lock_translation':
-        return 'Блок сдвига';
+        return t('actionLockTrans');
       case 'toggle_dominant_axis':
-        return 'Только 1 ось';
+        return t('actionDomAxis');
       case 'toggle_led':
-        return 'Подсветка';
+        return t('actionLed');
       case 'cycle_speed':
-        return 'Скорость';
+        return t('actionSpeed');
       case 'open_config':
-        return 'Окно WturVal';
+        return t('actionOpenGui');
     }
   }
 
@@ -522,40 +523,40 @@
       <!-- Compact bottom status bar -->
       <div class="pt-2.5 border-t border-[rgba(130,88,62,0.3)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="mono text-[#ccb598]">{store.daemon?.active_process ?? 'Ожидание окна'}</span>
+          <span class="mono text-[#ccb598]">{store.daemon?.active_process ?? t('waitingWindow')}</span>
           <span
             class={store.daemon?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}
-            title="Блокировка вращения камеры"
+            title={t('rLockTitle')}
           >
             R-LOCK
           </span>
           <span
             class={store.daemon?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}
-            title="Блокировка сдвига и приближения"
+            title={t('tLockTitle')}
           >
             T-LOCK
           </span>
           <span
             class={store.daemon?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}
-            title="Движение только по одной ведущей оси"
+            title={t('domTitle')}
           >
             DOM
           </span>
           <span
             class={store.daemon?.led_on ? 'badge badge-ok' : 'badge badge-muted'}
-            title="Подсветка кольца на корпусе SpaceMouse"
+            title={t('ledTitle')}
           >
-            LED {store.daemon?.led_on ? 'Вкл' : 'Выкл'}
+            {t('ledLabel')} {store.daemon?.led_on ? t('on') : t('off')}
           </span>
         </div>
-        <span>Нажмите на клавишу для настройки · крутите шайбу или штурвал</span>
+        <span>{t('buttonsHint')}</span>
       </div>
     {/if}
   </section>
 
-  <!-- Right inspector: Инспектор клавиши -->
+  <!-- Right inspector -->
   <aside class="panel p-4 flex flex-col gap-3 overflow-y-auto min-h-0">
-    <div class="section-head">Инспектор клавиши</div>
+    <div class="section-head">{t('keyInspector')}</div>
 
     {#if selectedMeta && layer}
       {@const previewIsShort = isShortKey(displayMetaLabel(selectedMeta.id), selectedMeta.id === 'space')}
@@ -574,7 +575,7 @@
               style:border-radius={previewIsShort ? '999px' : '4px'}
             >
               {#if activeCellIdx !== null}
-                <span class="mono text-[10px] opacity-70">Кнопка {activeCellIdx + 1}</span>
+                <span class="mono text-[10px] opacity-70">{t('buttonN', { n: activeCellIdx + 1 })}</span>
               {:else if selectedMeta.name.toUpperCase() !== displayMetaLabel(selectedMeta.id).toUpperCase()}
                 <span class="mono text-[10px] opacity-70">{selectedMeta.name}</span>
               {/if}
@@ -587,13 +588,13 @@
       <div class="text-[12px] space-y-2">
         <div class="grid grid-cols-2 gap-2">
           <div>
-            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Короткое</div>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">{t('shortLabel')}</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#eccf68] truncate">
               {formatActionSummary(layer.bindings[selectedMeta.id]?.short)}
             </div>
           </div>
           <div>
-            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">Долгое</div>
+            <div class="text-[rgba(254,188,144,0.8)] mb-0.5">{t('longLabel')}</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#ccb598] truncate">
               {formatActionSummary(layer.bindings[selectedMeta.id]?.long)}
             </div>
@@ -603,9 +604,9 @@
 
       {#if activeCellIdx !== null && activeCell}
         <div class="panel-inset p-3 space-y-2.5">
-          <div class="text-[12px] font-semibold text-[#febc90]">Подпись на экране LCD</div>
+          <div class="text-[12px] font-semibold text-[#febc90]">{t('lcdCaptionSection')}</div>
           <div>
-            <label class="field-label" for="btn-lcd-label">Текст ячейки {activeCellIdx + 1}</label>
+            <label class="field-label" for="btn-lcd-label">{t('cellTextLabel', { n: activeCellIdx + 1 })}</label>
             <input
               id="btn-lcd-label"
               class="field"
@@ -622,7 +623,7 @@
                 class="w-5 h-5 rounded-full border transition-transform hover:scale-110"
                 style:background={color}
                 style:border-color={activeCell.accent?.toUpperCase() === color ? '#fff3e8' : 'transparent'}
-                aria-label={`Цвет ${color}`}
+                aria-label={t('colorAria', { color })}
                 onclick={() => updateCell(activeCellIdx, { accent: color })}
               ></button>
             {/each}
@@ -631,7 +632,7 @@
       {/if}
 
       <ActionEditor
-        label="Короткое нажатие"
+        label={t('shortPress')}
         action={layer.bindings[selectedMeta.id]?.short ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
         onchange={(next) => updateBinding('short', next)}
@@ -639,8 +640,8 @@
 
       <ActionEditor
         label={selectedMeta.long_press_label
-          ? `Долгое нажатие (${selectedMeta.long_press_label})`
-          : 'Долгое нажатие'}
+          ? t('longPressWithLabel', { label: selectedMeta.long_press_label })
+          : t('longPress')}
         action={layer.bindings[selectedMeta.id]?.long ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
         onchange={(next) => updateBinding('long', next)}

@@ -2,6 +2,7 @@
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
   import { pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
+  import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
   import type { LcdStatusPosition, LcdTheme } from '../lib/types';
 
@@ -75,9 +76,9 @@
     <!-- Live 640x150 LCD Preview (rendered by Rust tiny-skia + ab_glyph, matching physical device) -->
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="serif text-[18px] font-bold text-[#eccf68]">Предпросмотр экрана</h2>
+        <h2 class="serif text-[18px] font-bold text-[#eccf68]">{t('lcdPreviewTitle')}</h2>
         <button type="button" class="btn-secondary" onclick={() => store.schedulePreview(0)}>
-          Обновить превью
+          {t('refreshPreview')}
         </button>
       </div>
 
@@ -85,7 +86,7 @@
         {#if store.lcdPreviewUrl}
           <img
             src={store.lcdPreviewUrl}
-            alt="Превью встроенного экрана 640 на 150"
+            alt={t('lcdPreviewAlt')}
             class="w-full max-w-[760px] rounded"
             style="aspect-ratio: 640 / 150;"
           />
@@ -94,7 +95,7 @@
             class="w-full max-w-[760px] flex items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] text-[12px]"
             style="aspect-ratio: 640 / 150;"
           >
-            Предпросмотр недоступен
+            {t('lcdPreviewUnavailable')}
           </div>
         {/if}
       </div>
@@ -119,7 +120,7 @@
       {#if selectedCell}
         <div class="flex flex-wrap items-end gap-3 pt-2 border-t border-[rgba(130,88,62,0.35)]">
           <div class="min-w-[200px] flex-1">
-            <label class="field-label" for="lcd-cell-label">Подпись ячейки {selectedCellIdx + 1}</label>
+            <label class="field-label" for="lcd-cell-label">{t('cellTextLabel', { n: selectedCellIdx + 1 })}</label>
             <input
               id="lcd-cell-label"
               class="field"
@@ -133,7 +134,7 @@
             />
           </div>
           <div>
-            <span class="field-label">Цвет буйка</span>
+            <span class="field-label">{t('buoyColor')}</span>
             <div class="flex items-center gap-1.5 h-[32px]">
               {#each ACCENTS as hex}
                 <button
@@ -141,7 +142,7 @@
                   class="w-5 h-5 rounded-full border transition-transform hover:scale-110"
                   style:background={hex}
                   style:border-color={selectedCell.accent?.toUpperCase() === hex ? '#fff3e8' : 'transparent'}
-                  aria-label={`Цвет ${hex}`}
+                  aria-label={t('colorAria', { color: hex })}
                   onclick={() => {
                     selectedCell.accent = hex;
                     store.schedulePreview(40);
@@ -158,7 +159,7 @@
               store.schedulePreview(40);
             }}
           >
-            Очистить
+            {t('clear')}
           </button>
         </div>
       {/if}
@@ -167,24 +168,24 @@
     <!-- Theme, Waves, Fonts & Silent PWM -->
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <section class="panel p-4 space-y-3.5">
-        <div class="section-head">Оформление экрана</div>
+        <div class="section-head">{t('lcdStyleSection')}</div>
 
         <div>
-          <span class="field-label">Стиль экрана</span>
+          <span class="field-label">{t('lcdThemeLabel')}</span>
           <div class="seg-group w-full">
             <button
               type="button"
               class={['seg-btn flex-1', { active: (cfg.lcd.theme ?? 'admiralty') === 'admiralty' }]}
               onclick={() => setTheme('admiralty')}
             >
-              Адмиралтейство (волны)
+              {t('lcdThemeAdmiralty')}
             </button>
             <button
               type="button"
               class={['seg-btn flex-1', { active: cfg.lcd.theme === 'classic' }]}
               onclick={() => setTheme('classic')}
             >
-              Классика (плитки)
+              {t('lcdThemeClassic')}
             </button>
           </div>
         </div>
@@ -194,11 +195,11 @@
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
-                <span>Анимация волн</span>
-                <HelpTip text="Плавность фоновых волн на экране мыши. Во время вращения шайбы анимация автоматически ставится на паузу, чтобы не было задержек." />
+                <span>{t('waveAnimation')}</span>
+                <HelpTip text={t('waveAnimationHelp')} />
               </span>
               <div class="seg-group">
-                {#each [[0, 'Выкл'], [3, '3 FPS'], [5, '5 FPS']] as [val, lbl]}
+                {#each [[0, t('modeOff')], [3, '3 FPS'], [5, '5 FPS']] as [val, lbl]}
                   <button
                     type="button"
                     class={['seg-btn py-0.5 px-2 text-[11px]', { active: displayWaveFps === val }]}
@@ -222,9 +223,9 @@
         {/if}
 
         <div>
-          <span class="field-label">Положение строки статуса</span>
+          <span class="field-label">{t('statusPosLabel')}</span>
           <div class="seg-group w-full">
-            {#each [['bottom_left', 'Снизу слева'], ['bottom_center', 'Снизу по центру'], ['top', 'Сверху']] as [pos, title]}
+            {#each [['bottom_left', t('statusPosBottomLeft')], ['bottom_center', t('statusPosBottomCenter')], ['top', t('statusPosTop')]] as [pos, title]}
               <button
                 type="button"
                 class={['seg-btn flex-1', { active: cfg.lcd.status_position === pos }]}
@@ -238,7 +239,7 @@
 
         <div>
           <div class="flex justify-between text-[12px] mb-1">
-            <span class="text-[var(--text-secondary)]">Размер подписей</span>
+            <span class="text-[var(--text-secondary)]">{t('labelSize')}</span>
             <span class="mono">{cfg.lcd.cell_label_px.toFixed(0)} px</span>
           </div>
           <input
@@ -258,10 +259,10 @@
         <div>
           <div class="flex justify-between text-[12px] mb-1">
             <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-              <span>Размер номеров 1–12</span>
-              <HelpTip text="Поставьте 0, чтобы скрыть кружки с номерами клавиш на экране." />
+              <span>{t('numSize')}</span>
+              <HelpTip text={t('numSizeHelp')} />
             </span>
-            <span class="mono">{cfg.lcd.cell_num_px < 1 ? 'Скрыт' : `${cfg.lcd.cell_num_px.toFixed(0)} px`}</span>
+            <span class="mono">{cfg.lcd.cell_num_px < 1 ? t('hidden') : `${cfg.lcd.cell_num_px.toFixed(0)} px`}</span>
           </div>
           <input
             type="range"
@@ -280,24 +281,24 @@
 
       <section class="panel p-4 space-y-4">
         <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
-          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Яркость и сон</h3>
+          <h3 class="serif text-[16px] font-bold text-[#eccf68]">{t('brightnessAndSleep')}</h3>
           {#if !cfg.lcd.use_hw_pwm}
-            <span class="badge badge-ok">Без писка</span>
+            <span class="badge badge-ok">{t('noWhineBadge')}</span>
           {/if}
         </div>
 
         <div class="flex items-center gap-1.5">
           <BrassToggle
             checked={!cfg.lcd.use_hw_pwm}
-            label="Тихая яркость (без писка)"
+            label={t('quietBrightnessLabel')}
             ontoggle={(next) => (cfg.lcd.use_hw_pwm = !next)}
           />
-          <HelpTip text="Убирает тихий высокочастотный писк экрана: аппаратная подсветка остаётся на 100%, а яркость снижается мягко через картинку." />
+          <HelpTip text={t('quietBrightnessFullHelp')} />
         </div>
 
         <div>
           <div class="flex justify-between text-[12px] mb-1">
-            <span class="text-[var(--text-secondary)]">Яркость экрана</span>
+            <span class="text-[var(--text-secondary)]">{t('screenBrightness')}</span>
             <span class="mono">{Math.round(cfg.lcd.soft_brightness * 100)}%</span>
           </div>
           <input
@@ -318,8 +319,8 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 items-end">
           <div>
             <div class="flex items-center gap-1.5 mb-1">
-              <label class="field-label mb-0" for="idle-sleep">Сон экрана (сек)</label>
-              <HelpTip text="Через сколько секунд бездействия экран погаснет. Поставьте 0, чтобы экран не выключался." />
+              <label class="field-label mb-0" for="idle-sleep">{t('idleSleepLabel')}</label>
+              <HelpTip text={t('idleSleepHelp')} />
             </div>
             <input
               id="idle-sleep"
@@ -333,7 +334,7 @@
           <div class="pb-1">
             <BrassToggle
               checked={cfg.lcd.idle_turn_off_led}
-              label="Гасить подсветку во сне"
+              label={t('sleepLedOff')}
               ontoggle={(next) => (cfg.lcd.idle_turn_off_led = next)}
             />
           </div>
@@ -345,21 +346,21 @@
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="serif text-[16px] font-bold text-[#eccf68]">Заставка при простое</h3>
+          <h3 class="serif text-[16px] font-bold text-[#eccf68]">{t('screensaverTitle')}</h3>
           <p class="text-[12px] text-[var(--text-secondary)]">
-            Поддерживаются JPG, PNG, GIF и видео (MP4, WebM, MKV, MOV, AVI)
+            {t('screensaverSubtitle')}
           </p>
         </div>
         <BrassToggle
           checked={cfg.screensaver.enabled}
-          label="Включить"
+          label={t('enable')}
           ontoggle={(next) => (cfg.screensaver.enabled = next)}
         />
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
-          <label class="field-label" for="ss-start">Запуск через (сек)</label>
+          <label class="field-label" for="ss-start">{t('ssStartAfter')}</label>
           <input
             id="ss-start"
             class="field mono"
@@ -370,7 +371,7 @@
           />
         </div>
         <div>
-          <label class="field-label" for="ss-interval">Интервал смены (сек)</label>
+          <label class="field-label" for="ss-interval">{t('ssInterval')}</label>
           <input
             id="ss-interval"
             class="field mono"
@@ -383,8 +384,8 @@
         <div>
           <div class="flex justify-between text-[11px] font-semibold text-[rgba(254,188,144,0.85)] mb-1.5">
             <span class="inline-flex items-center gap-1.5">
-              <span>Частота кадров</span>
-              <HelpTip text="Ограничение плавности воспроизведения GIF и видео на экране мыши." />
+              <span>{t('ssFps')}</span>
+              <HelpTip text={t('ssFpsHelp')} />
             </span>
             <span class="mono text-[#f3e3cc]">{cfg.screensaver.max_fps ?? 12} FPS</span>
           </div>
@@ -403,20 +404,20 @@
         <input
           class="field flex-1 min-w-[220px]"
           type="text"
-          placeholder="Выберите файл или папку кнопками справа..."
+          placeholder={t('ssPlaceholder')}
           bind:value={newPathInput}
           onkeydown={(e) => {
             if (e.key === 'Enter') addScreensaverPath();
           }}
         />
         <button type="button" class="btn-secondary" onclick={browseFiles}>
-          Файл...
+          {t('ssBrowseFile')}
         </button>
         <button type="button" class="btn-secondary" onclick={browseFolder}>
-          Папка...
+          {t('ssBrowseFolder')}
         </button>
         <button type="button" class="btn-primary" onclick={addScreensaverPath}>
-          Добавить
+          {t('add')}
         </button>
       </div>
 
@@ -430,14 +431,14 @@
                 class="btn-ghost py-0.5 px-2 text-[var(--text-muted)] hover:text-[#ffb299]"
                 onclick={() => removeScreensaverPath(idx)}
               >
-                Удалить
+                {t('remove')}
               </button>
             </li>
           {/each}
         </ul>
       {:else}
         <p class="text-[12px] text-[var(--text-muted)]">
-          Список пуст — добавьте картинку, GIF, видео или папку.
+          {t('ssEmptyList')}
         </p>
       {/if}
     </section>

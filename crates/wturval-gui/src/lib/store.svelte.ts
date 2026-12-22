@@ -10,6 +10,7 @@ import {
   startDaemon,
   stopDaemon,
 } from './api';
+import { i18n, t, type Lang } from './i18n.svelte';
 import type {
   AppConfig,
   ButtonMeta,
@@ -240,7 +241,10 @@ export class AppStore {
       }
       this.config = payload.config;
       this.configPath = payload.path;
-      this.snapshot = JSON.stringify(payload.config);
+      const cfgLang: Lang = payload.config.language === 'en' ? 'en' : 'ru';
+      this.config.language = cfgLang;
+      i18n.setLang(cfgLang);
+      this.snapshot = JSON.stringify(this.config);
       this.buttons = catalog;
       this.integrations = ints;
       if (catalog.length > 0 && !catalog.some((b) => b.id === this.selectedButtonId)) {
@@ -429,14 +433,30 @@ export class AppStore {
       const res = await saveConfig(plain);
       this.snapshot = JSON.stringify(plain);
       if (res.daemon_reloaded) {
-        this.notify('ok', 'Сохранено и применено в демоне');
+        this.notify('ok', t('toastSavedApplied'));
       } else {
-        this.notify('warn', 'Сохранено в config.toml (демон сейчас не запущен)');
+        this.notify('warn', t('toastSavedNoDaemon'));
       }
     } catch (e) {
-      this.notify('error', `Ошибка сохранения: ${e instanceof Error ? e.message : String(e)}`);
+      this.notify('error', t('toastSaveError', { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       this.saving = false;
+    }
+  }
+
+  async setLanguage(next: Lang): Promise<void> {
+    i18n.setLang(next);
+    if (!this.config) return;
+    const wasDirty = this.dirty;
+    this.config.language = next;
+    if (!wasDirty) {
+      try {
+        const plain = $state.snapshot(this.config) as AppConfig;
+        await saveConfig(plain);
+        this.snapshot = JSON.stringify(plain);
+      } catch {
+        // localStorage already updated; user can save manually later
+      }
     }
   }
 
@@ -446,7 +466,7 @@ export class AppStore {
     this.profileIdx = Math.min(this.profileIdx, Math.max(0, this.config.profiles.length - 1));
     this.layerIdx = 0;
     this.schedulePreview(0);
-    this.notify('warn', 'Несохранённые изменения сброшены');
+    this.notify('warn', t('toastReverted'));
   }
 
   async refreshIntegrations(): Promise<void> {
@@ -456,7 +476,7 @@ export class AppStore {
   async sendControl(action: string, value?: number): Promise<void> {
     const ok = await daemonControl(action, value);
     if (!ok) {
-      this.notify('warn', 'Демон не отвечает на 127.0.0.1:38413');
+      this.notify('warn', t('toastDaemonOffline'));
     }
   }
 
@@ -464,7 +484,14 @@ export class AppStore {
     if (this.daemonBusy) return;
     this.daemonBusy = true;
     try {
-      const msg = await startDaemon();
+      const raw = await startDaemon();
+      const msg = raw === 'Демон запущен'
+        ? t('daemonStarted')
+        : raw === 'Демон уже запущен'
+          ? t('daemonAlreadyRunning')
+          : raw.startsWith('Команда запуска отправлена')
+            ? t('daemonStartSent')
+            : raw;
       this.daemon = await getDaemonStatus();
       if (this.daemon && !this.wsConnected && !this.axesWs) {
         this.connectAxesWs();
@@ -488,7 +515,7 @@ export class AppStore {
       }
       this.daemon = null;
       this.pushAxes([0, 0, 0, 0, 0, 0]);
-      this.notify('warn', 'Демон остановлен');
+      this.notify('warn', t('toastDaemonStopped'));
     } catch (e) {
       this.notify('error', e instanceof Error ? e.message : String(e));
     } finally {
@@ -528,7 +555,7 @@ export class AppStore {
       },
       layers: [
         {
-          name: 'Основной',
+          name: t('defaultLayerMain'),
           lcd_cells: emptyCells(),
           bindings: {},
         },
@@ -552,7 +579,7 @@ export class AppStore {
     const p = this.activeProfile;
     if (!p) return;
     p.layers.push({
-      name: name?.trim() || `Слой ${p.layers.length + 1}`,
+      name: name?.trim() || t('defaultLayerN', { n: p.layers.length + 1 }),
       lcd_cells: emptyCells(),
       bindings: {},
     });

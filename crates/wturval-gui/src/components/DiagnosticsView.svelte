@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
+  import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
 
   const AXES = ['Tx', 'Ty', 'Tz', 'Rx', 'Ry', 'Rz'];
@@ -9,9 +10,9 @@
 
   function formatIdlePhase(phase?: string): string {
     if (!phase) return '—';
-    if (phase === 'Active') return 'Активен';
-    if (phase === 'Sleep') return 'Сон';
-    if (phase.startsWith('Screensaver')) return 'Заставка';
+    if (phase === 'Active') return t('diagPhaseActive');
+    if (phase === 'Sleep') return t('diagPhaseSleep');
+    if (phase.startsWith('Screensaver')) return t('diagPhaseScreensaver');
     return phase;
   }
 
@@ -85,20 +86,20 @@
 <div class="space-y-4 overflow-y-auto h-full pr-1">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h2 class="serif text-[20px] font-bold text-[#eccf68]">Диагностика в реальном времени</h2>
+      <h2 class="serif text-[20px] font-bold text-[#eccf68]">{t('diagTitle')}</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Текущее состояние службы, мыши и датчиков
+        {t('diagSubtitle')}
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <BrassToggle
         checked={d?.led_on ?? false}
-        label="LED"
+        label={t('ledLabel')}
         disabled={!d}
         ontoggle={() => store.sendControl('toggle_led')}
       />
       <button type="button" class="btn-secondary" disabled={!d} onclick={() => store.sendControl('next_layer')}>
-        Следующий слой
+        {t('actionNextLayer')}
       </button>
       {#if d}
         <button
@@ -107,7 +108,7 @@
           disabled={store.daemonBusy}
           onclick={() => store.haltDaemon()}
         >
-          {store.daemonBusy ? 'Остановка...' : 'Остановить демон'}
+          {store.daemonBusy ? t('stopping') : t('stopDaemon')}
         </button>
       {/if}
     </div>
@@ -116,9 +117,9 @@
   {#if !d}
     <section class="panel p-5 flex flex-wrap items-center justify-between gap-3">
       <div class="space-y-1">
-        <div class="serif text-[16px] font-bold text-[#febc90]">Демон сейчас не запущен</div>
+        <div class="serif text-[16px] font-bold text-[#febc90]">{t('diagDaemonDownTitle')}</div>
         <p class="text-[12.5px] text-[var(--text-secondary)]">
-          Запустите демон, чтобы видеть статус мыши, активное окно и движение осей. Редактирование и сохранение настроек работают и без него.
+          {t('diagDaemonDownDesc')}
         </p>
       </div>
       <button
@@ -127,39 +128,39 @@
         disabled={store.daemonBusy}
         onclick={() => store.launchDaemon()}
       >
-        {store.daemonBusy ? 'Запуск...' : 'Запустить демон'}
+        {store.daemonBusy ? t('starting') : t('startDaemon')}
       </button>
     </section>
   {/if}
 
   <!-- Status overview -->
   <section class="panel p-4">
-    <div class="section-head mb-3">Состояние устройства и профилей</div>
+    <div class="section-head mb-3">{t('diagDeviceSection')}</div>
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]">
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">USB HID (MI_01)</div>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">{t('diagUsbHid')}</div>
         <div class="flex items-center gap-2">
           <span class={['hid-dot', { 'is-off': !d?.hid_connected }]}></span>
           <span class="font-semibold" style:color={d?.hid_connected ? '#9be4d9' : '#fff2e8'}>
-            {d?.hid_connected ? 'Подключено' : 'Нет связи'}
+            {d?.hid_connected ? t('diagConnected') : t('diagDisconnected')}
           </span>
         </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Экран LCD (MI_00)</div>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">{t('diagLcd')}</div>
         <div class="flex items-center gap-2">
           <span class={['hid-dot', { 'is-warn': !d?.lcd_connected }]}></span>
           <span class="font-semibold" style:color={d?.lcd_connected ? '#9be4d9' : '#febc90'}>
-            {d?.lcd_connected ? 'Подключено' : 'Нет связи'}
+            {d?.lcd_connected ? t('diagConnected') : t('diagDisconnected')}
           </span>
         </div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Активный процесс</div>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">{t('diagActiveProcess')}</div>
         <div class="mono text-[12px] truncate">{d?.active_process ?? '—'}</div>
       </div>
       <div class="panel-inset p-3">
-        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">Профиль / слой</div>
+        <div class="text-[11px] text-[var(--text-muted)] mb-1.5">{t('diagProfileLayer')}</div>
         <div class="font-semibold truncate">
           {d ? `${d.profile_name} · ${d.layer_name}` : '—'}
         </div>
@@ -169,42 +170,42 @@
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3 text-[12px]">
       <div class="panel-inset p-3">
         <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
-          <span>HID интервал</span>
-          <HelpTip text="Среднее время между пакетами сенсора при движении шайбы (в норме около 16 мс)." />
+          <span>{t('diagHidGap')}</span>
+          <HelpTip text={t('diagHidGapHelp')} />
         </div>
         <div class="mono font-semibold text-[#f3e3cc]">
-          {d && d.hid_gap_avg_ms > 0 ? `${d.hid_gap_avg_ms.toFixed(1)} мс` : '—'}
+          {d && d.hid_gap_avg_ms > 0 ? t('diagMsUnit', { v: d.hid_gap_avg_ms.toFixed(1) }) : '—'}
         </div>
       </div>
       <div class="panel-inset p-3">
         <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
-          <span>Пик HID (3с)</span>
-          <HelpTip text="Максимальная задержка между пакетами сенсора за последние 3 секунды (в норме до 25 мс)." />
+          <span>{t('diagHidPeak')}</span>
+          <HelpTip text={t('diagHidPeakHelp')} />
         </div>
         <div
           class="mono font-semibold"
           style:color={d && d.hid_gap_max_ms >= 30 ? '#ffb299' : '#9be4d9'}
         >
-          {d && d.hid_gap_max_ms > 0 ? `${d.hid_gap_max_ms.toFixed(1)} мс` : '—'}
+          {d && d.hid_gap_max_ms > 0 ? t('diagMsUnit', { v: d.hid_gap_max_ms.toFixed(1) }) : '—'}
         </div>
       </div>
       <div class="panel-inset p-3">
         <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
-          <span>Burst FIFO (3с)</span>
-          <HelpTip text="Максимум пакетов, накопившихся в очереди USB за раз (в норме 1–2 пакета)." />
+          <span>{t('diagBurstFifo')}</span>
+          <HelpTip text={t('diagBurstFifoHelp')} />
         </div>
         <div class="mono font-semibold text-[#f3e3cc]">
-          {d ? `${d.hid_burst_max} пак.` : '—'}
+          {d ? t('diagPktUnit', { n: d.hid_burst_max }) : '—'}
         </div>
       </div>
       <div class="panel-inset p-3">
         <div class="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1">
-          <span>LCD USB bulk</span>
-          <HelpTip text="Время отправки и сжатый размер последнего кадра, переданного на экран мыши." />
+          <span>{t('diagLcdBulk')}</span>
+          <HelpTip text={t('diagLcdBulkHelp')} />
         </div>
         <div class="mono font-semibold text-[#f3e3cc]">
           {d && d.lcd_send_ms > 0
-            ? `${d.lcd_send_ms.toFixed(1)} мс (${(d.lcd_packet_bytes / 1024).toFixed(1)} КБ)`
+            ? `${t('diagMsUnit', { v: d.lcd_send_ms.toFixed(1) })} (${t('diagKbUnit', { v: (d.lcd_packet_bytes / 1024).toFixed(1) })})`
             : '—'}
         </div>
       </div>
@@ -212,7 +213,7 @@
 
     <div class="flex flex-wrap gap-2 mt-3 pt-3 border-t border-[rgba(130,88,62,0.35)] text-[11.5px]">
       <span class={d?.led_on ? 'badge badge-ok' : 'badge badge-muted'}>
-        LED: {d ? (d.led_on ? 'Вкл' : 'Выкл') : '—'}
+        {t('ledLabel')}: {d ? (d.led_on ? t('on') : t('off')) : '—'}
       </span>
       <span class={d?.lock_rotation ? 'badge badge-danger' : 'badge badge-muted'}>R-LOCK</span>
       <span class={d?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}>T-LOCK</span>
@@ -220,13 +221,13 @@
       <span class="badge badge-muted mono">
         Silent PWM: {d ? `${Math.round(d.soft_brightness * 100)}%` : '—'}
       </span>
-      <span class="badge badge-muted">Режим: {formatIdlePhase(d?.idle_phase)}</span>
+      <span class="badge badge-muted">{t('diagModeBadge', { phase: formatIdlePhase(d?.idle_phase) })}</span>
     </div>
   </section>
 
   <!-- 6DoF live bipolar bars -->
   <section class="panel p-4 space-y-2.5">
-    <div class="section-head">Отклонение осей 6DoF</div>
+    <div class="section-head">{t('diagAxesSection')}</div>
     {#each AXES as axis, idx}
       <div class="grid grid-cols-[44px_1fr_64px] items-center gap-3">
         <span class="mono text-[12px] font-bold text-[#eccf68]">{axis}</span>
@@ -249,9 +250,9 @@
   <!-- Pressed buttons & config path -->
   <section class="panel p-4 space-y-2.5">
     <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
-      <h3 class="serif text-[16px] font-bold text-[#eccf68]">Нажатые кнопки</h3>
+      <h3 class="serif text-[16px] font-bold text-[#eccf68]">{t('diagPressedTitle')}</h3>
       <span class="mono text-[11.5px] text-[var(--text-muted)]">
-        {store.pressedButtonIds.length} активных
+        {t('diagPressedActive', { n: store.pressedButtonIds.length })}
       </span>
     </div>
     {#if store.pressedButtonIds.length > 0}
@@ -261,10 +262,10 @@
         {/each}
       </div>
     {:else}
-      <p class="text-[12px] text-[var(--text-muted)]">Нажмите любую кнопку на SpaceMouse для проверки.</p>
+      <p class="text-[12px] text-[var(--text-muted)]">{t('diagPressedEmpty')}</p>
     {/if}
     <div class="pt-2 border-t border-[rgba(130,88,62,0.3)] text-[11.5px] text-[var(--text-muted)]">
-      Конфиг: <code class="mono text-[var(--text-secondary)]">{store.configPath || '—'}</code>
+      {t('diagConfigPath')} <code class="mono text-[var(--text-secondary)]">{store.configPath || '—'}</code>
     </div>
   </section>
 </div>

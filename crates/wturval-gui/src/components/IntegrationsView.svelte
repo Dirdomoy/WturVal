@@ -1,10 +1,37 @@
 <script lang="ts">
   import { installIntegration } from '../lib/api';
+  import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
+  import type { IntegrationStatus } from '../lib/types';
 
   let busyId = $state<string | null>(null);
   let selectedGodotProject = $state<string>('');
   let lastResult = $state<Record<string, { ok: boolean; text: string }>>({});
+
+  function formatDetails(item: IntegrationStatus): string {
+    switch (item.id) {
+      case 'blender':
+        return item.installed ? t('intBlenderInstalled') : t('intBlenderReady');
+      case 'godot':
+        return item.projects.length === 0
+          ? t('intGodotNone')
+          : t('intGodotFound', { n: item.projects.length });
+      case 'plasticity':
+        return item.installed
+          ? t('intBridgeInstalled')
+          : item.detected
+            ? t('intBridgeReady')
+            : t('intPlasticityMissing');
+      case 'nomad':
+        return item.installed
+          ? t('intBridgeInstalled')
+          : item.detected
+            ? t('intBridgeReady')
+            : t('intNomadMissing');
+      default:
+        return item.details;
+    }
+  }
 
   $effect(() => {
     const godot = store.integrations.find((i) => i.id === 'godot');
@@ -33,13 +60,13 @@
 <div class="space-y-4 overflow-y-auto h-full pr-1">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <div>
-      <h2 class="serif text-[20px] font-bold text-[#eccf68]">Интеграции с 3D-приложениями</h2>
+      <h2 class="serif text-[20px] font-bold text-[#eccf68]">{t('intTitle')}</h2>
       <p class="text-[12.5px] text-[var(--text-secondary)]">
-        Подключение SpaceMouse к 3D-программам напрямую, без установки 3DxWare
+        {t('intSubtitle')}
       </p>
     </div>
     <button type="button" class="btn-secondary" onclick={() => store.refreshIntegrations()}>
-      Пересканировать
+      {t('rescan')}
     </button>
   </div>
 
@@ -58,17 +85,17 @@
               ></span>
               <h3 class="serif text-[17px] font-bold text-[#f3e3cc]">{item.name}</h3>
               {#if item.installed}
-                <span class="badge badge-ok">Установлено</span>
+                <span class="badge badge-ok">{t('intInstalled')}</span>
               {:else if item.detected}
-                <span class="badge badge-warn">Не установлено</span>
+                <span class="badge badge-warn">{t('intNotInstalled')}</span>
               {:else}
-                <span class="badge badge-muted">Не найдено</span>
+                <span class="badge badge-muted">{t('intNotFound')}</span>
               {/if}
               {#if !item.artifact_ready}
-                <span class="badge badge-danger">Плагин не найден</span>
+                <span class="badge badge-danger">{t('intArtifactMissing')}</span>
               {/if}
             </div>
-            <p class="text-[12px] text-[var(--text-secondary)]">{item.details}</p>
+            <p class="text-[12px] text-[var(--text-secondary)]">{formatDetails(item)}</p>
             {#if item.target_path && item.id !== 'godot'}
               <p class="mono text-[11px] text-[var(--text-muted)] truncate">
                 {item.target_path}
@@ -83,18 +110,18 @@
             onclick={() => install(item.id, item.id === 'godot' ? selectedGodotProject : item.target_path ?? undefined)}
           >
             {#if busyId === item.id}
-              Установка...
+              {t('intInstalling')}
             {:else if item.installed}
-              Обновить
+              {t('intUpdate')}
             {:else}
-              Установить
+              {t('intInstall')}
             {/if}
           </button>
         </div>
 
         {#if item.id === 'godot' && item.projects.length > 0}
           <div>
-            <label class="field-label" for="godot-proj">Проект Godot</label>
+            <label class="field-label" for="godot-proj">{t('godotProject')}</label>
             <select id="godot-proj" class="field" bind:value={selectedGodotProject}>
               {#each item.projects as proj}
                 <option value={proj}>{proj}</option>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { LcdCellConfig } from '../lib/types';
 
   interface Props {
@@ -212,7 +213,7 @@
       {profileName} • {layerName} ({layerIndex + 1}/{Math.max(1, layerCount)})
     </span>
     <span class="mono font-semibold text-[#9be4d9] shrink-0 ml-2">
-      {waveFps > 0 ? `${waveFps} FPS` : 'Статика'} · {speedLabel}
+      {waveFps > 0 ? `${waveFps} FPS` : t('staticMode')} · {speedLabel}
     </span>
   </div>
 </div>

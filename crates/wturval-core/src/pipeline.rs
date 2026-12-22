@@ -31,11 +31,12 @@ impl AxisValues {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseCurve {
     Linear,
     Exponential { power: f32 },
+    Custom { points: Vec<[f32; 2]> },
 }
 
 impl Default for ResponseCurve {
@@ -70,6 +71,95 @@ impl Default for AxisConfig {
             lock_translation: false,
         }
     }
+}
+
+/// Evaluates a monotone cubic Hermite spline (Fritsch-Carlson) through `(0,0)`, up to 8 interior points, and `(1,1)`.
+pub fn eval_custom_curve(t: f32, points: &[[f32; 2]]) -> f32 {
+    if !t.is_finite() || t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+
+    let mut interior = [[0.0f32; 2]; 8];
+    let mut icount = 0usize;
+    for &p in points {
+        if icount >= 8 {
+            break;
+        }
+        if p[0].is_finite() && p[1].is_finite() {
+            interior[icount] = [p[0].clamp(0.01, 0.99), p[1].clamp(0.0, 1.0)];
+            icount += 1;
+        }
+    }
+    interior[..icount].sort_by(|a, b| a[0].total_cmp(&b[0]));
+
+    let mut xs = [0.0f32; 10];
+    let mut ys = [0.0f32; 10];
+    let mut n = 1usize;
+    for &[px, py] in &interior[..icount] {
+        if px - xs[n - 1] >= 0.005 && 1.0 - px >= 0.005 {
+            xs[n] = px;
+            ys[n] = py;
+            n += 1;
+        }
+    }
+    xs[n] = 1.0;
+    ys[n] = 1.0;
+    n += 1;
+
+    if n == 2 {
+        return t;
+    }
+
+    let mut d = [0.0f32; 9];
+    for k in 0..(n - 1) {
+        d[k] = (ys[k + 1] - ys[k]) / (xs[k + 1] - xs[k]);
+    }
+
+    let mut m = [0.0f32; 10];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for k in 1..(n - 1) {
+        m[k] = if d[k - 1] * d[k] <= 0.0 {
+            0.0
+        } else {
+            0.5 * (d[k - 1] + d[k])
+        };
+    }
+    for k in 0..(n - 1) {
+        if d[k].abs() < 1e-6 {
+            m[k] = 0.0;
+            m[k + 1] = 0.0;
+        } else {
+            let a = m[k] / d[k];
+            let b = m[k + 1] / d[k];
+            let sq = a * a + b * b;
+            if sq > 9.0 {
+                let tau = 3.0 / sq.sqrt();
+                m[k] = tau * a * d[k];
+                m[k + 1] = tau * b * d[k];
+            }
+        }
+    }
+
+    let mut seg = n - 2;
+    for k in 0..(n - 1) {
+        if t <= xs[k + 1] {
+            seg = k;
+            break;
+        }
+    }
+    let h = xs[seg + 1] - xs[seg];
+    let s = ((t - xs[seg]) / h).clamp(0.0, 1.0);
+    let s2 = s * s;
+    let s3 = s2 * s;
+    let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+    let h10 = s3 - 2.0 * s2 + s;
+    let h01 = -2.0 * s3 + 3.0 * s2;
+    let h11 = s3 - s2;
+    (h00 * ys[seg] + h10 * h * m[seg] + h01 * ys[seg + 1] + h11 * h * m[seg + 1]).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -133,9 +223,10 @@ impl AxisPipeline {
             }
             // Smoothly remap radial magnitude [deadzone, 1.0] -> [0.0, 1.0] without distorting direction.
             let rescaled = ((len - dz) / (1.0 - dz)).clamp(0.0, 1.0);
-            let curved = match cfg.curve {
+            let curved = match &cfg.curve {
                 ResponseCurve::Linear => rescaled,
                 ResponseCurve::Exponential { power } => rescaled.powf(power.max(0.1)),
+                ResponseCurve::Custom { points } => eval_custom_curve(rescaled, points),
             };
             let gain = curved / len;
             [v[0] * gain, v[1] * gain, v[2] * gain]
@@ -265,5 +356,41 @@ mod tests {
         assert_eq!(tl.ty, 0.0);
         assert_eq!(tl.tz, 0.0);
         assert!((tl.rx - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_custom_curve_interpolation_and_clamping() {
+        // Empty points fall back to linear
+        assert!((eval_custom_curve(0.37, &[]) - 0.37).abs() < 1e-5);
+        assert_eq!(eval_custom_curve(-0.5, &[[0.5, 0.2]]), 0.0);
+        assert_eq!(eval_custom_curve(1.5, &[[0.5, 0.2]]), 1.0);
+
+        // Unsorted and out-of-range points are sanitized, and spline passes through control points
+        let pts = [[0.7, 0.85], [0.3, 0.15], [f32::NAN, 0.5]];
+        assert!((eval_custom_curve(0.3, &pts) - 0.15).abs() < 1e-5);
+        assert!((eval_custom_curve(0.7, &pts) - 0.85).abs() < 1e-5);
+
+        // Monotonic check without overshoot
+        let mut prev = 0.0f32;
+        for i in 1..=100 {
+            let y = eval_custom_curve(i as f32 / 100.0, &pts);
+            assert!(y >= prev - 1e-6 && (0.0..=1.0).contains(&y));
+            prev = y;
+        }
+
+        // End-to-end through AxisPipeline::process with deadzone and isotropic 3D direction
+        let pipe = AxisPipeline::new();
+        let cfg = AxisConfig {
+            deadzone: 0.1,
+            curve: ResponseCurve::Custom {
+                points: vec![[0.5, 0.2]],
+            },
+            ..Default::default()
+        };
+        // Midpoint past deadzone (0.1 + 0.5 * 0.9 = 0.55 => 192.5/350)
+        let v = pipe.process([192, 0, 0, 0, 0, 0], &cfg, 350);
+        assert!(v.tx > 0.18 && v.tx < 0.22, "got tx={}", v.tx);
+        let diag = pipe.process([150, 50, 0, 0, 0, 0], &cfg, 350);
+        assert!((diag.tx / diag.ty - 3.0).abs() < 1e-4);
     }
 }

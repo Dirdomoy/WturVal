@@ -4,9 +4,12 @@ export type LcdStatusPosition = 'bottom_left' | 'bottom_center' | 'top';
 
 export type LcdTheme = 'admiralty' | 'classic';
 
+export type AppLanguage = 'ru' | 'en';
+
 export type ResponseCurve =
   | { type: 'linear' }
-  | { type: 'exponential'; power: number };
+  | { type: 'exponential'; power: number }
+  | { type: 'custom'; points: [number, number][] };
 
 export interface AxisConfig {
   deadzone: number;
@@ -86,6 +89,7 @@ export interface ProfileConfig {
 }
 
 export interface AppConfig {
+  language?: AppLanguage;
   lcd: LcdConfig;
   screensaver: ScreensaverConfig;
   long_press_ms: number;

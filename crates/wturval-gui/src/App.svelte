@@ -8,15 +8,16 @@
   import HelpTip from './components/HelpTip.svelte';
   import IntegrationsView from './components/IntegrationsView.svelte';
   import LcdView from './components/LcdView.svelte';
+  import { i18n, t } from './lib/i18n.svelte';
   import { store } from './lib/store.svelte';
   import type { NavTab } from './lib/types';
 
-  const NAV: { id: NavTab; label: string }[] = [
-    { id: 'buttons', label: 'Штурвал и кнопки' },
-    { id: 'lcd', label: 'Экран LCD' },
-    { id: 'axes', label: 'Секстант 6DoF' },
-    { id: 'integrations', label: 'Интеграции' },
-    { id: 'diagnostics', label: 'Диагностика' },
+  const NAV: { id: NavTab; key: 'navButtons' | 'navLcd' | 'navAxes' | 'navIntegrations' | 'navDiagnostics' }[] = [
+    { id: 'buttons', key: 'navButtons' },
+    { id: 'lcd', key: 'navLcd' },
+    { id: 'axes', key: 'navAxes' },
+    { id: 'integrations', key: 'navIntegrations' },
+    { id: 'diagnostics', key: 'navDiagnostics' },
   ];
 
   const OUTER_TICKS = Array.from({ length: 72 }, (_, i) => {
@@ -109,7 +110,7 @@
   function profileModeLabel(mode: string): string {
     if (mode === 'native3d') return '3D';
     if (mode === 'emulate2d') return '2D';
-    return 'Выкл';
+    return t('modeOff');
   }
 </script>
 
@@ -168,6 +169,22 @@
     </div>
 
     <div class="flex items-center gap-2 shrink-0" data-no-drag>
+      <div class="seg-group" title={t('langTip')}>
+        <button
+          type="button"
+          class={['seg-btn py-0.5 px-2 text-[11px] mono', { active: i18n.lang === 'ru' }]}
+          onclick={() => store.setLanguage('ru')}
+        >
+          RU
+        </button>
+        <button
+          type="button"
+          class={['seg-btn py-0.5 px-2 text-[11px] mono', { active: i18n.lang === 'en' }]}
+          onclick={() => store.setLanguage('en')}
+        >
+          EN
+        </button>
+      </div>
       {#if store.daemon}
         <button
           type="button"
@@ -175,7 +192,7 @@
           disabled={store.daemonBusy}
           onclick={() => store.haltDaemon()}
         >
-          {store.daemonBusy ? 'Остановка...' : 'Остановить демон'}
+          {store.daemonBusy ? t('stopping') : t('stopDaemon')}
         </button>
       {:else}
         <button
@@ -184,7 +201,7 @@
           disabled={store.daemonBusy}
           onclick={() => store.launchDaemon()}
         >
-          {store.daemonBusy ? 'Запуск...' : 'Запустить демон'}
+          {store.daemonBusy ? t('starting') : t('startDaemon')}
         </button>
       {/if}
       <span
@@ -193,10 +210,10 @@
           { 'is-warn': store.daemon && !store.daemon.hid_connected, 'is-off': !store.daemon },
         ]}
         title={store.daemon?.hid_connected
-          ? 'Фоновая служба работает, SpaceMouse подключена'
+          ? t('hidTipOk')
           : store.daemon
-            ? 'Фоновая служба работает, но мышь не подключена по USB'
-            : 'Нажмите «Запустить демон», чтобы включить управление и экран'}
+            ? t('hidTipWarn')
+            : t('hidTipOff')}
       >
         <span
           class={[
@@ -204,7 +221,7 @@
             { 'is-warn': store.daemon && !store.daemon.hid_connected, 'is-off': !store.daemon },
           ]}
         ></span>
-        {store.daemon?.hid_connected ? 'Мышь подключена' : store.daemon ? 'Мышь не найдена' : 'Служба выключена'}
+        {store.daemon?.hid_connected ? t('hidConnected') : store.daemon ? t('hidNotFound') : t('daemonOff')}
       </span>
 
       {#if isTauri}
@@ -213,8 +230,8 @@
           <button
             type="button"
             class="win-btn"
-            aria-label="Свернуть окно"
-            title="Свернуть"
+            aria-label={t('winMinimize')}
+            title={t('winMinimizeTitle')}
             onclick={minimizeWindow}
           >
             <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
@@ -224,8 +241,8 @@
           <button
             type="button"
             class="win-btn"
-            aria-label={isMaximized ? 'Восстановить окно' : 'Развернуть окно'}
-            title={isMaximized ? 'Восстановить' : 'Развернуть'}
+            aria-label={isMaximized ? t('winRestore') : t('winMaximize')}
+            title={isMaximized ? t('winRestoreTitle') : t('winMaximizeTitle')}
             onclick={toggleMaximizeWindow}
           >
             {#if isMaximized}
@@ -242,8 +259,8 @@
           <button
             type="button"
             class="win-btn win-btn-close"
-            aria-label="Закрыть окно"
-            title="Закрыть"
+            aria-label={t('winClose')}
+            title={t('winCloseTitle')}
             onclick={closeWindow}
           >
             <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
@@ -257,18 +274,18 @@
 
   <!-- Main layout -->
   <div class="relative z-10 flex-1 min-h-0 p-4 flex gap-4 overflow-hidden">
-    <!-- Left sidebar: Судовой журнал -->
+    <!-- Left sidebar -->
     <aside class="panel w-[224px] shrink-0 p-3.5 flex flex-col gap-3.5 overflow-y-auto">
-      <div class="section-head">Судовой журнал</div>
+      <div class="section-head">{t('navTitle')}</div>
 
-      <nav class="flex flex-col gap-1" aria-label="Разделы конфигуратора">
+      <nav class="flex flex-col gap-1" aria-label={t('navAria')}>
         {#each NAV as item}
           <button
             type="button"
             class={['nav-btn', { active: store.activeTab === item.id }]}
             onclick={() => (store.activeTab = item.id)}
           >
-            {item.label}
+            {t(item.key)}
           </button>
         {/each}
       </nav>
@@ -276,20 +293,20 @@
       {#if store.config}
         <div class="pt-2.5 border-t border-[rgba(130,88,62,0.35)] flex flex-col gap-2">
           <div class="flex items-center justify-between">
-            <span class="text-[12px] font-semibold text-[#febc90]">Профили</span>
+            <span class="text-[12px] font-semibold text-[#febc90]">{t('profiles')}</span>
             <div class="flex gap-1.5">
               <button
                 type="button"
                 class="text-[11px] text-[#eccf68] hover:underline"
                 onclick={() => (addingProfile = !addingProfile)}
               >
-                {addingProfile ? 'Отмена' : '+ Новый'}
+                {addingProfile ? t('cancel') : t('newProfileBtn')}
               </button>
               {#if store.config.profiles.length > 1}
                 <button
                   type="button"
                   class="text-[12px] text-[var(--text-muted)] hover:text-[#ffb299]"
-                  title="Удалить текущий профиль"
+                  title={t('deleteProfileTitle')}
                   onclick={() => store.deleteActiveProfile()}
                 >
                   ×
@@ -318,14 +335,14 @@
               <input
                 class="field py-1 text-[12px] flex-1"
                 type="text"
-                placeholder="Имя профиля"
+                placeholder={t('profileNamePlaceholder')}
                 bind:value={newProfileName}
                 onkeydown={(e) => {
                   if (e.key === 'Enter') confirmAddProfile();
                 }}
               />
               <button type="button" class="btn-primary py-1 px-2 text-[11.5px]" onclick={confirmAddProfile}>
-                ОК
+                {t('ok')}
               </button>
             </div>
           {/if}
@@ -334,8 +351,8 @@
             <div class="pt-2 border-t border-[rgba(130,88,62,0.28)] space-y-1.5">
               <div class="flex items-center justify-between">
                 <span class="inline-flex items-center gap-1.5">
-                  <span class="text-[11.5px] font-semibold text-[#febc90]">Слой</span>
-                  <HelpTip text="Слои — дополнительные раскладки кнопок внутри одного профиля (например, «Моделирование» и «Рендер»). Переключаются кнопкой на мыши." />
+                  <span class="text-[11.5px] font-semibold text-[#febc90]">{t('layer')}</span>
+                  <HelpTip text={t('layerHelp')} />
                 </span>
                 <div class="flex gap-1.5">
                   <button
@@ -343,13 +360,13 @@
                     class="text-[11px] text-[#eccf68] hover:underline"
                     onclick={() => store.addLayer()}
                   >
-                    + Слой
+                    {t('addLayerBtn')}
                   </button>
                   {#if store.activeProfile.layers.length > 1}
                     <button
                       type="button"
                       class="text-[12px] text-[var(--text-muted)] hover:text-[#ffb299]"
-                      title="Удалить текущий слой"
+                      title={t('deleteLayerTitle')}
                       onclick={() => store.deleteActiveLayer()}
                     >
                       ×
@@ -382,18 +399,18 @@
           <div class="flex items-center gap-1.5">
             <BrassToggle
               checked={silentPwmOn}
-              label="Тихая яркость"
+              label={t('quietBrightness')}
               ontoggle={(next) => {
                 if (store.config) store.config.lcd.use_hw_pwm = !next;
               }}
             />
-            <HelpTip text="Убирает тихий высокочастотный писк экрана: аппаратная подсветка остаётся на 100%, а яркость мягко регулируется через картинку (Silent PWM)." />
+            <HelpTip text={t('quietBrightnessHelp')} />
           </div>
         {/if}
 
         <div class="space-y-1.5">
           {#if store.dirty}
-            <div class="text-[11px] text-[#febc90]">Есть несохранённые изменения</div>
+            <div class="text-[11px] text-[#febc90]">{t('unsavedChanges')}</div>
           {/if}
           <div class="flex gap-1.5">
             <button
@@ -402,16 +419,16 @@
               disabled={!store.dirty || store.saving}
               onclick={() => store.save()}
             >
-              {store.saving ? 'Сохранение...' : 'Сохранить'}
+              {store.saving ? t('saving') : t('save')}
             </button>
             <button
               type="button"
               class="btn-secondary px-2.5"
               disabled={!store.dirty || store.saving}
-              title="Сбросить изменения"
+              title={t('revertTitle')}
               onclick={() => store.revert()}
             >
-              Сброс
+              {t('revert')}
             </button>
           </div>
         </div>
@@ -421,12 +438,12 @@
     <!-- Active content pane -->
     <main class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
       {#if store.loading}
-        <div class="panel p-6 text-[var(--text-secondary)]">Загрузка конфигурации...</div>
+        <div class="panel p-6 text-[var(--text-secondary)]">{t('loadingConfig')}</div>
       {:else if store.loadError}
         <div class="panel p-6 space-y-2">
-          <div class="serif text-[17px] font-bold text-[#ffb299]">Не удалось загрузить config.toml</div>
+          <div class="serif text-[17px] font-bold text-[#ffb299]">{t('loadConfigError')}</div>
           <p class="mono text-[12.5px] text-[var(--text-secondary)]">{store.loadError}</p>
-          <button type="button" class="btn-secondary" onclick={() => store.init()}>Повторить</button>
+          <button type="button" class="btn-secondary" onclick={() => store.init()}>{t('retry')}</button>
         </div>
       {:else if store.activeTab === 'buttons'}
         <ButtonsView />

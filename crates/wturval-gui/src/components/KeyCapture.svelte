@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from '../lib/i18n.svelte';
+
   interface Props {
     id?: string;
     mode: 'key' | 'combo';
@@ -13,7 +15,7 @@
     id,
     mode,
     value,
-    placeholder = 'Нажмите, чтобы задать',
+    placeholder,
     compact = false,
     oncaptureKey,
     oncaptureCombo,
@@ -177,13 +179,13 @@
 
   const displayText = $derived.by(() => {
     if (capturing) {
-      if (unsupported) return 'Не поддерживается';
+      if (unsupported) return t('keyCaptureUnsupported');
       if (mode === 'combo') {
-        return pendingMods.length > 0 ? `${pendingMods.join(' + ')} + …` : 'Нажмите сочетание…';
+        return pendingMods.length > 0 ? `${pendingMods.join(' + ')} + …` : t('keyCapturePromptCombo');
       }
-      return 'Нажмите клавишу…';
+      return t('keyCapturePromptKey');
     }
-    return value.trim() || placeholder;
+    return value.trim() || placeholder || t('keyCapturePlaceholder');
   });
 
   const isPlaceholder = $derived(!capturing && !value.trim());
@@ -206,6 +208,6 @@
   {#if capturing}
     <span class="key-capture-dot" aria-hidden="true"></span>
   {:else}
-    <span class="key-capture-hint">Нажать</span>
+    <span class="key-capture-hint">{t('keyCaptureHint')}</span>
   {/if}
 </button>
