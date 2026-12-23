@@ -310,6 +310,10 @@
         return t('actionSpeed');
       case 'open_config':
         return t('actionOpenGui');
+      case 'toggle_lcd_mode':
+        return action.mode === 'media' ? t('actionLcdMedia') : t('actionLcdKeys');
+      case 'cycle_lcd_mode':
+        return t('actionCycleLcdMode');
     }
   }
 

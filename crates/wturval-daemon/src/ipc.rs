@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use wturval_core::config::LcdMode;
 use wturval_core::lcd_render::WidgetLine;
 
 #[derive(Clone, Copy)]
@@ -208,6 +209,7 @@ pub struct DaemonStatusSnapshot {
     pub profile_name: String,
     pub layer_name: String,
     pub layer_index: usize,
+    pub lcd_mode: LcdMode,
     pub lock_rotation: bool,
     pub lock_translation: bool,
     pub dominant_axis: bool,
@@ -233,6 +235,8 @@ pub enum IpcCommand {
     ReloadConfig,
     ToggleLed,
     NextLayer,
+    SetLcdMode(LcdMode),
+    CycleLcdMode,
     SetSoftBrightness(f32),
     Shutdown,
 }
@@ -247,6 +251,7 @@ struct TextWidgetReq {
 struct ControlReq {
     action: String,
     value: Option<f32>,
+    mode: Option<String>,
 }
 
 pub fn spawn_ipc_server(
@@ -429,6 +434,14 @@ fn handle_client(
                 let cmd = match req.action.as_str() {
                     "toggle_led" => Some(IpcCommand::ToggleLed),
                     "next_layer" => Some(IpcCommand::NextLayer),
+                    "set_lcd_mode" => {
+                        let m = match req.mode.as_deref() {
+                            Some("media") => LcdMode::Media,
+                            _ => LcdMode::Keys,
+                        };
+                        Some(IpcCommand::SetLcdMode(m))
+                    }
+                    "cycle_lcd_mode" => Some(IpcCommand::CycleLcdMode),
                     "set_soft_brightness" => Some(IpcCommand::SetSoftBrightness(req.value.unwrap_or(0.5))),
                     "shutdown" => Some(IpcCommand::Shutdown),
                     _ => None,

@@ -4,6 +4,8 @@ export type LcdStatusPosition = 'bottom_left' | 'bottom_center' | 'top';
 
 export type LcdTheme = 'admiralty' | 'classic';
 
+export type LcdMode = 'keys' | 'media';
+
 export type AppLanguage = 'ru' | 'en';
 
 export type ResponseCurve =
@@ -31,6 +33,7 @@ export interface LcdConfig {
   status_position: LcdStatusPosition;
   theme: LcdTheme;
   wave_fps: number;
+  media_fps?: number;
   cell_label_px: number;
   cell_num_px: number;
 }
@@ -61,7 +64,9 @@ export type Action =
   | { type: 'toggle_dominant_axis' }
   | { type: 'toggle_led' }
   | { type: 'cycle_speed' }
-  | { type: 'open_config' };
+  | { type: 'open_config' }
+  | { type: 'toggle_lcd_mode'; mode: LcdMode }
+  | { type: 'cycle_lcd_mode' };
 
 export interface ButtonBinding {
   short: Action | null;
@@ -116,6 +121,7 @@ export interface DaemonStatus {
   profile_name: string;
   layer_name: string;
   layer_index: number;
+  lcd_mode?: LcdMode;
   lock_rotation: boolean;
   lock_translation: boolean;
   dominant_axis: boolean;

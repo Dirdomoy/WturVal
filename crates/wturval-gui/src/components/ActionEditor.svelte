@@ -27,6 +27,8 @@
     { value: 'toggle_led', key: 'actTypeToggleLed' },
     { value: 'cycle_speed', key: 'actTypeCycleSpeed' },
     { value: 'open_config', key: 'actTypeOpenConfig' },
+    { value: 'toggle_lcd_mode', key: 'actTypeToggleLcdMode' },
+    { value: 'cycle_lcd_mode', key: 'actTypeCycleLcdMode' },
   ];
 
   const MODIFIERS = ['Ctrl', 'Shift', 'Alt', 'Win'];
@@ -60,6 +62,10 @@
         return { type: 'cycle_speed' };
       case 'open_config':
         return { type: 'open_config' };
+      case 'toggle_lcd_mode':
+        return { type: 'toggle_lcd_mode', mode: 'media' };
+      case 'cycle_lcd_mode':
+        return { type: 'cycle_lcd_mode' };
     }
   }
 
@@ -208,6 +214,23 @@
         {#each Array.from({ length: Math.max(1, layerCount) }, (_, i) => i) as idx}
           <option value={idx}>{t('actionSwitchLayerN', { n: idx + 1 })}</option>
         {/each}
+      </select>
+    </div>
+  {:else if action?.type === 'toggle_lcd_mode'}
+    <div>
+      <label class="field-label" for={`lcd-mode-${label}`}>{t('lcdModeLabel')}</label>
+      <select
+        id={`lcd-mode-${label}`}
+        class="field"
+        value={action.mode}
+        onchange={(e) =>
+          onchange({
+            type: 'toggle_lcd_mode',
+            mode: (e.currentTarget as HTMLSelectElement).value === 'keys' ? 'keys' : 'media',
+          })}
+      >
+        <option value="media">{t('lcdModeMedia')}</option>
+        <option value="keys">{t('lcdModeKeys')}</option>
       </select>
     </div>
   {:else if action?.type === 'macro'}

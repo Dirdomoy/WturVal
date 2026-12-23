@@ -55,6 +55,7 @@ const FALLBACK_CONFIG: AppConfig = {
     status_position: 'bottom_left',
     theme: 'admiralty',
     wave_fps: 5,
+    media_fps: 4,
     cell_label_px: 18,
     cell_num_px: 13,
   },
@@ -137,9 +138,9 @@ export async function getDaemonStatus(): Promise<DaemonStatus | null> {
   }
 }
 
-export async function daemonControl(action: string, value?: number): Promise<boolean> {
+export async function daemonControl(action: string, value?: number, mode?: string): Promise<boolean> {
   if (!isTauri()) return false;
-  return invoke<boolean>('daemon_control', { action, value: value ?? null });
+  return invoke<boolean>('daemon_control', { action, value: value ?? null, mode: mode ?? null });
 }
 
 export async function startDaemon(): Promise<string> {

@@ -1,10 +1,10 @@
 <script lang="ts">
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
-  import { pickCellIcon, pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
+  import { daemonControl, pickCellIcon, pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
-  import type { LcdStatusPosition, LcdTheme } from '../lib/types';
+  import type { LcdMode, LcdStatusPosition, LcdTheme } from '../lib/types';
 
   const ACCENTS = ['#ECCF68', '#FEBC90', '#4EA89B', '#932B35', '#9F7E32', '#82583E', '#F3E3CC'];
 
@@ -15,6 +15,15 @@
   const cfg = $derived(store.config);
   const selectedCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
   const displayWaveFps = $derived(Math.max(0, Math.min(5, cfg?.lcd.wave_fps ?? 5)));
+  const displayMediaFps = $derived(Math.max(1, Math.min(5, cfg?.lcd.media_fps ?? 4)));
+  const activeLcdMode = $derived<LcdMode>(store.daemon?.lcd_mode ?? 'keys');
+
+  async function switchLcdMode(mode: LcdMode): Promise<void> {
+    const ok = await daemonControl('set_lcd_mode', undefined, mode);
+    if (ok && store.daemon) {
+      store.daemon.lcd_mode = mode;
+    }
+  }
 
   function setStatusPos(pos: LcdStatusPosition): void {
     if (!cfg) return;
@@ -87,6 +96,34 @@
 
 {#if cfg && layer}
   <div class="space-y-4 overflow-y-auto h-full pr-1">
+    <!-- Live LCD Display Mode Switcher -->
+    <section class="panel p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <span class="serif text-[15px] font-bold text-[#eccf68]">{t('lcdDisplayModeTitle')}</span>
+        {#if !store.daemon}
+          <span class="text-[11.5px] text-[var(--text-muted)]">· {t('lcdModeOfflineHint')}</span>
+        {/if}
+      </div>
+      <div class="seg-group">
+        <button
+          type="button"
+          class={['seg-btn py-1 px-3 text-[12px]', { active: activeLcdMode === 'keys' }]}
+          disabled={!store.daemon}
+          onclick={() => switchLcdMode('keys')}
+        >
+          {t('lcdModeKeys')}
+        </button>
+        <button
+          type="button"
+          class={['seg-btn py-1 px-3 text-[12px]', { active: activeLcdMode === 'media' }]}
+          disabled={!store.daemon}
+          onclick={() => switchLcdMode('media')}
+        >
+          {t('lcdModeMedia')}
+        </button>
+      </div>
+    </section>
+
     <!-- Live 640x150 LCD Preview (rendered by Rust tiny-skia + ab_glyph, matching physical device) -->
     <section class="panel p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -270,6 +307,27 @@
             />
           </div>
         {/if}
+
+        <div>
+          <div class="flex justify-between text-[12px] mb-1">
+            <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span>{t('mediaFpsLabel')}</span>
+              <HelpTip text={t('mediaFpsHelp')} />
+            </span>
+            <span class="mono">{displayMediaFps} FPS</span>
+          </div>
+          <input
+            type="range"
+            class="w-full"
+            min="1"
+            max="5"
+            step="1"
+            value={displayMediaFps}
+            oninput={(e) => {
+              cfg.lcd.media_fps = Number((e.currentTarget as HTMLInputElement).value);
+            }}
+          />
+        </div>
 
         <div>
           <span class="field-label">{t('statusPosLabel')}</span>

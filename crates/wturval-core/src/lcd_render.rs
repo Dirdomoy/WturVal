@@ -1227,6 +1227,244 @@ pub struct WidgetLine {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaPlaybackState {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NowPlayingView {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub status: MediaPlaybackState,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    /// Decoded cover art mosaic `(width, height, rgba_bytes)` where width/height <= 64.
+    pub cover_rgba: Option<Arc<(u32, u32, Vec<u8>)>>,
+    /// 24 normalized spectrum bars in 0.0..=1.0.
+    pub bars: [f32; 24],
+    /// True when WASAPI loopback sees live audio signal (false under WASAPI Exclusive or silence).
+    pub has_audio_signal: bool,
+}
+
+/// Decodes album art bytes into a square, lightly quantized RGBA mosaic for fast LZ77 compression.
+pub fn decode_cover_mosaic_rgba(bytes: &[u8], size: u32) -> Option<Arc<(u32, u32, Vec<u8>)>> {
+    if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 || size == 0 || size > 64 {
+        return None;
+    }
+    let img = image::load_from_memory(bytes).ok()?;
+    let w = img.width();
+    let h = img.height();
+    let side = w.min(h);
+    if side == 0 {
+        return None;
+    }
+    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let resized = cropped.resize_exact(size, size, image::imageops::FilterType::Triangle);
+    let mut rgba = resized.to_rgba8();
+    for px in rgba.pixels_mut() {
+        px[0] &= 0xF0;
+        px[1] &= 0xF0;
+        px[2] &= 0xF0;
+        px[3] = 255;
+    }
+    Some(Arc::new((size, size, rgba.into_raw())))
+}
+
+fn truncate_text_to_width(font: Option<&FontRef<'_>>, text: &str, px: f32, max_w: f32) -> String {
+    if measure_text_width(font, text, px) <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        let candidate = format!("{out}...");
+        if measure_text_width(font, &candidate, px) > max_w {
+            out.pop();
+            break;
+        }
+    }
+    if out.is_empty() {
+        "...".to_string()
+    } else {
+        format!("{out}...")
+    }
+}
+
+fn format_mm_ss(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins:02}:{secs:02}")
+}
+
+fn draw_cover_mosaic(pixmap: &mut Pixmap, x0: usize, y0: usize, box_size: usize, cw: u32, ch: u32, rgba: &[u8]) {
+    if cw == 0 || ch == 0 || rgba.len() < (cw as usize) * (ch as usize) * 4 {
+        return;
+    }
+    let data = pixmap.data_mut();
+    for dy in 0..box_size {
+        let py = y0 + dy;
+        if py >= LCD_HEIGHT {
+            break;
+        }
+        let sy = (dy * (ch as usize)) / box_size;
+        for dx in 0..box_size {
+            let px = x0 + dx;
+            if px >= LCD_WIDTH {
+                break;
+            }
+            let sx = (dx * (cw as usize)) / box_size;
+            let src_i = (sy * (cw as usize) + sx) * 4;
+            let dst_i = (py * LCD_WIDTH + px) * 4;
+            data[dst_i] = rgba[src_i];
+            data[dst_i + 1] = rgba[src_i + 1];
+            data[dst_i + 2] = rgba[src_i + 2];
+            data[dst_i + 3] = 255;
+        }
+    }
+}
+
+fn render_now_playing_pixmap(view: &NowPlayingView) -> Result<Pixmap> {
+    let mut pixmap = Pixmap::new(LCD_WIDTH as u32, LCD_HEIGHT as u32)
+        .context("failed to allocate 640x150 pixmap")?;
+    pixmap.fill(Color::from_rgba8(12, 7, 4, 255));
+
+    let font_bytes = load_system_font_bytes();
+    let font = font_bytes
+        .as_deref()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
+    let bold_font = load_system_bold_font_bytes()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
+    let title_font = bold_font.as_ref().or(font.as_ref());
+
+    // Left album art frame (100x100 inside 1px brass border)
+    fill_rect(&mut pixmap, 11.0, 11.0, 102.0, 102.0, Color::from_rgba8(130, 88, 62, 255));
+    fill_rect(&mut pixmap, 12.0, 12.0, 100.0, 100.0, Color::from_rgba8(20, 13, 9, 255));
+    if let Some(ref cover) = view.cover_rgba {
+        let (cw, ch, ref rgba) = **cover;
+        draw_cover_mosaic(&mut pixmap, 12, 12, 100, cw, ch, rgba);
+    } else {
+        // Admiralty brass/patina vinyl-compass emblem
+        fill_circle_crisp(&mut pixmap, 62.0, 62.0, 34.0, Color::from_rgba8(236, 207, 104, 255));
+        fill_circle_crisp(&mut pixmap, 62.0, 62.0, 31.0, Color::from_rgba8(12, 7, 4, 255));
+        fill_circle_crisp(&mut pixmap, 62.0, 62.0, 21.0, Color::from_rgba8(78, 168, 155, 255));
+        fill_circle_crisp(&mut pixmap, 62.0, 62.0, 18.0, Color::from_rgba8(20, 13, 9, 255));
+        fill_circle_crisp(&mut pixmap, 62.0, 62.0, 6.0, Color::from_rgba8(254, 188, 144, 255));
+    }
+
+    // Status badge top-right
+    let (st_label, st_bg, st_fg) = match view.status {
+        MediaPlaybackState::Playing => ("PLAY", Color::from_rgba8(29, 57, 53, 255), [155, 228, 217]),
+        MediaPlaybackState::Paused => ("PAUSE", Color::from_rgba8(42, 28, 18, 255), [236, 207, 104]),
+        MediaPlaybackState::Stopped => ("IDLE", Color::from_rgba8(38, 25, 16, 255), [168, 142, 114]),
+    };
+    let badge_left = draw_badge_crisp(&mut pixmap, font.as_ref(), 628.0, 10.0, st_label, st_bg, st_fg);
+
+    // Track title & artist/album
+    let title_max_w = (badge_left - 126.0 - 8.0).max(120.0);
+    if view.title.trim().is_empty() {
+        draw_text_crisp(&mut pixmap, title_font, "No active media", 126.0, 30.0, 20.0, [168, 142, 114]);
+    } else {
+        let title_str = truncate_text_to_width(title_font, view.title.trim(), 20.0, title_max_w);
+        draw_text_crisp(&mut pixmap, title_font, &title_str, 126.0, 30.0, 20.0, [243, 227, 204]);
+    }
+
+    let sub = match (view.artist.trim().is_empty(), view.album.trim().is_empty()) {
+        (false, false) => format!("{}  •  {}", view.artist.trim(), view.album.trim()),
+        (false, true) => view.artist.trim().to_string(),
+        (true, false) => view.album.trim().to_string(),
+        (true, true) => String::new(),
+    };
+    if !sub.is_empty() {
+        let sub_str = truncate_text_to_width(font.as_ref(), &sub, 14.0, 500.0);
+        draw_text_crisp(&mut pixmap, font.as_ref(), &sub_str, 126.0, 50.0, 14.0, [254, 188, 144]);
+    }
+
+    // 24-bar segmented Admiralty spectrum (x=126..626, y=64..114)
+    let spec_x0 = 126.0f32;
+    let bar_w = 16.0f32;
+    let gap = 5.0f32;
+    let seg_h = 4.0f32;
+    let seg_gap = 2.0f32;
+    let base_y = 112.0f32;
+
+    for (i, &val) in view.bars.iter().enumerate() {
+        let bx = spec_x0 + (i as f32) * (bar_w + gap);
+        // Subtle anchor tick
+        fill_rect(&mut pixmap, bx, base_y, bar_w, 2.0, Color::from_rgba8(42, 28, 18, 255));
+        let lit = (val.clamp(0.0, 1.0) * 8.0).round() as usize;
+        for seg in 0..lit.min(8) {
+            let sy = base_y - ((seg as f32 + 1.0) * seg_h + (seg as f32) * seg_gap);
+            let col = match seg {
+                0..=3 => Color::from_rgba8(78, 168, 155, 255),
+                4..=6 => Color::from_rgba8(236, 207, 104, 255),
+                _ => Color::from_rgba8(254, 188, 144, 255),
+            };
+            fill_rect(&mut pixmap, bx, sy, bar_w, seg_h, col);
+        }
+    }
+
+    if view.status == MediaPlaybackState::Playing && !view.has_audio_signal {
+        let hint = "NO LOOPBACK";
+        let hw = measure_text_width(font.as_ref(), hint, 11.0);
+        draw_text_crisp(&mut pixmap, font.as_ref(), hint, 626.0 - hw, 72.0, 11.0, [130, 88, 62]);
+    }
+
+    // Bottom progress & MEDIA badge bar (y=125..150)
+    fill_rect(&mut pixmap, 0.0, 125.0, LCD_WIDTH as f32, 25.0, Color::from_rgba8(12, 7, 4, 255));
+    fill_rect(&mut pixmap, 0.0, 125.0, LCD_WIDTH as f32, 1.0, Color::from_rgba8(82, 71, 37, 255));
+
+    let pos_str = format_mm_ss(view.position_ms);
+    let dur_str = format_mm_ss(view.duration_ms);
+    draw_text_crisp(&mut pixmap, font.as_ref(), &pos_str, 12.0, 142.0, 13.0, [243, 227, 204]);
+
+    let rx = draw_badge_crisp(
+        &mut pixmap,
+        font.as_ref(),
+        632.0,
+        128.0,
+        "MEDIA",
+        Color::from_rgba8(29, 57, 53, 255),
+        [155, 228, 217],
+    );
+    let dur_w = measure_text_width(font.as_ref(), &dur_str, 13.0);
+    let dur_x = rx - dur_w - 6.0;
+    draw_text_crisp(&mut pixmap, font.as_ref(), &dur_str, dur_x, 142.0, 13.0, [168, 142, 114]);
+
+    let bar_x = 64.0f32;
+    let bar_w_total = (dur_x - 12.0 - bar_x).max(80.0);
+    fill_rect(&mut pixmap, bar_x, 135.0, bar_w_total, 6.0, Color::from_rgba8(38, 25, 16, 255));
+    if view.duration_ms > 0 {
+        let frac = ((view.position_ms as f64) / (view.duration_ms as f64)).clamp(0.0, 1.0) as f32;
+        let fill_w = (bar_w_total * frac).round();
+        if fill_w >= 1.0 {
+            fill_rect(&mut pixmap, bar_x, 135.0, fill_w, 6.0, Color::from_rgba8(236, 207, 104, 255));
+            let tip_w = fill_w.min(3.0);
+            fill_rect(
+                &mut pixmap,
+                bar_x + fill_w - tip_w,
+                135.0,
+                tip_w,
+                6.0,
+                Color::from_rgba8(155, 228, 217, 255),
+            );
+        }
+    }
+
+    Ok(pixmap)
+}
+
+/// Renders the 640x150 Admiralty Now Playing + 24-band spectrum widget with Silent PWM scaling.
+pub fn render_now_playing(view: &NowPlayingView, soft_brightness: f32) -> Result<Vec<u16>> {
+    let pixmap = render_now_playing_pixmap(view)?;
+    Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+}
+
 /// Renders a generic 640x150 text widget (for Twitch chat, OBS status, or custom feeds)
 /// with Silent PWM scaling.
 pub fn render_text_widget(
@@ -1495,5 +1733,47 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_render_now_playing_fits_single_packet() {
+        let mut img = image::RgbaImage::new(64, 64);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgba([((x * 4) % 255) as u8, ((y * 4) % 255) as u8, 128, 255]);
+        }
+        let mut png_bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png_bytes, image::ImageFormat::Png)
+            .unwrap();
+        let cover = decode_cover_mosaic_rgba(png_bytes.get_ref(), 50);
+        assert!(cover.is_some());
+
+        let mut bars = [0.0f32; 24];
+        for (i, b) in bars.iter_mut().enumerate() {
+            *b = ((i as f32) / 23.0 * std::f32::consts::PI).sin().abs();
+        }
+        let active_view = NowPlayingView {
+            title: "Submarine Telemetry — Live Mix (Extended Version)".to_string(),
+            artist: "Admiralty Brass".to_string(),
+            album: "Portolan Sessions".to_string(),
+            status: MediaPlaybackState::Playing,
+            position_ms: 95_000,
+            duration_ms: 215_000,
+            cover_rgba: cover,
+            bars,
+            has_audio_signal: true,
+        };
+
+        for view in [active_view, NowPlayingView::default()] {
+            let bmp = render_now_playing(&view, 0.5).unwrap();
+            assert_eq!(bmp.len(), LCD_PIXEL_COUNT);
+            let packets = encode_frame_packets(&bmp).unwrap();
+            assert_eq!(packets.len(), 1, "NowPlaying frame must fit in 1 USB packet");
+            let payload_len = packets[0].len() - HEADER_SIZE;
+            assert!(
+                payload_len < 14_000,
+                "NowPlaying Z_FIXED payload should be < 14000 bytes, got {payload_len}"
+            );
+        }
     }
 }

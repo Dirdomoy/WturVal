@@ -105,6 +105,9 @@ const RU = {
   actionLed: 'Подсветка',
   actionSpeed: 'Скорость',
   actionOpenGui: 'Окно WturVal',
+  actionLcdMedia: 'Медиа-экран',
+  actionLcdKeys: 'Экран кнопок',
+  actionCycleLcdMode: 'Сменить режим LCD',
 
   // ActionEditor
   clear: 'Очистить',
@@ -121,6 +124,9 @@ const RU = {
   actTypeToggleLed: 'Подсветка мыши',
   actTypeCycleSpeed: 'Переключить скорость',
   actTypeOpenConfig: 'Открыть окно WturVal',
+  actTypeToggleLcdMode: 'Переключить режим LCD',
+  actTypeCycleLcdMode: 'Цикл режимов LCD',
+  lcdModeLabel: 'Режим LCD',
   keyLabel: 'Клавиша',
   keyHelp:
     'Нажмите на поле, затем нажмите нужную клавишу на клавиатуре (работает при любой раскладке). Чтобы отменить, кликните в сторону.',
@@ -162,6 +168,13 @@ const RU = {
   waveAnimation: 'Анимация волн',
   waveAnimationHelp:
     'Плавность фоновых волн на экране мыши. Во время вращения шайбы анимация автоматически ставится на паузу, чтобы не было задержек.',
+  lcdDisplayModeTitle: 'Режим экрана LCD',
+  lcdModeKeys: 'Кнопки + волны',
+  lcdModeMedia: 'Медиа / Waveform',
+  lcdModeOfflineHint: 'Запустите демон, чтобы переключать режимы экрана',
+  mediaFpsLabel: 'Частота Waveform',
+  mediaFpsHelp:
+    'Частота обновления спектра и прогресса трека (1–5 FPS). При движении шайбы экран мгновенно замирает без задержек 6DoF.',
   statusPosLabel: 'Положение строки статуса',
   statusPosBottomLeft: 'Снизу слева',
   statusPosBottomCenter: 'Снизу по центру',
@@ -410,6 +423,9 @@ const EN: Record<MessageKey, string> = {
   actionLed: 'LED ring',
   actionSpeed: 'Cycle speed',
   actionOpenGui: 'WturVal Window',
+  actionLcdMedia: 'Media Screen',
+  actionLcdKeys: 'Keys Screen',
+  actionCycleLcdMode: 'Cycle LCD Mode',
 
   // ActionEditor
   clear: 'Clear',
@@ -426,6 +442,9 @@ const EN: Record<MessageKey, string> = {
   actTypeToggleLed: 'Toggle LED',
   actTypeCycleSpeed: 'Cycle Speed',
   actTypeOpenConfig: 'Open WturVal Window',
+  actTypeToggleLcdMode: 'Toggle LCD Mode',
+  actTypeCycleLcdMode: 'Cycle LCD Mode',
+  lcdModeLabel: 'LCD Mode',
   keyLabel: 'Key',
   keyHelp:
     'Click the field, then press the desired key on your keyboard (works on any layout). Click outside to cancel.',
@@ -467,6 +486,13 @@ const EN: Record<MessageKey, string> = {
   waveAnimation: 'Wave Animation',
   waveAnimationHelp:
     'Frame rate of background waves on the mouse LCD. Pauses automatically while moving the puck so there is zero input lag.',
+  lcdDisplayModeTitle: 'LCD Display Mode',
+  lcdModeKeys: 'Keys + Waves',
+  lcdModeMedia: 'Media / Waveform',
+  lcdModeOfflineHint: 'Start the daemon to switch live LCD modes',
+  mediaFpsLabel: 'Waveform FPS',
+  mediaFpsHelp:
+    'Refresh rate for the spectrum bars and track progress (1–5 FPS). Freezes instantly while moving the puck for zero 6DoF jitter.',
   statusPosLabel: 'Status Bar Position',
   statusPosBottomLeft: 'Bottom Left',
   statusPosBottomCenter: 'Bottom Center',

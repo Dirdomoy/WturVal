@@ -34,6 +34,14 @@ pub enum LcdTheme {
     Classic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LcdMode {
+    #[default]
+    Keys,
+    Media,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LcdConfig {
@@ -53,6 +61,8 @@ pub struct LcdConfig {
     pub theme: LcdTheme,
     /// Animated Gerstner wave frame rate for the Admiralty theme (0 = static, 1..=5 FPS hardware limit).
     pub wave_fps: u8,
+    /// Frame rate for the Now Playing + Waveform LCD mode (1..=5 FPS hardware limit).
+    pub media_fps: u8,
     /// Base font size (px) for key labels on the 640x150 LCD.
     pub cell_label_px: f32,
     /// Font size (px) for key numbers 1..12 on the 640x150 LCD (0 = hide buoy dot).
@@ -70,6 +80,7 @@ impl Default for LcdConfig {
             status_position: LcdStatusPosition::BottomLeft,
             theme: LcdTheme::Admiralty,
             wave_fps: 5,
+            media_fps: 4,
             cell_label_px: 18.0,
             cell_num_px: 13.0,
         }
@@ -137,6 +148,8 @@ pub enum Action {
     ToggleLed,
     CycleSpeed,
     OpenConfig,
+    ToggleLcdMode { mode: LcdMode },
+    CycleLcdMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -639,5 +652,27 @@ mod tests {
         let stripped = toml_text.replacen("language = \"en\"\n", "", 1);
         let fallback = AppConfig::from_toml_str(&stripped).unwrap();
         assert_eq!(fallback.language, "ru");
+    }
+
+    #[test]
+    fn test_toml_lcd_mode_actions_and_media_fps_roundtrip() {
+        let mut cfg = AppConfig::default_starter();
+        cfg.lcd.media_fps = 5;
+        cfg.profiles[0].layers[0].bindings.insert(
+            Button::V1,
+            ButtonBinding {
+                short: Some(Action::ToggleLcdMode {
+                    mode: LcdMode::Media,
+                }),
+                long: Some(Action::CycleLcdMode),
+            },
+        );
+        let toml_text = cfg.to_toml_string().unwrap();
+        let parsed = AppConfig::from_toml_str(&toml_text).unwrap();
+        assert_eq!(parsed.lcd.media_fps, 5);
+        assert_eq!(
+            parsed.profiles[0].layers[0].bindings.get(&Button::V1),
+            cfg.profiles[0].layers[0].bindings.get(&Button::V1)
+        );
     }
 }

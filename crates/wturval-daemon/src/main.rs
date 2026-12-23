@@ -2,6 +2,7 @@ mod idle;
 mod input;
 mod ipc;
 mod media;
+mod now_playing;
 mod tray;
 mod window;
 
@@ -16,13 +17,13 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 use wturval_core::buttons::{ButtonActionEvent, ButtonTracker};
-use wturval_core::config::{Action, AppConfig, LcdConfig, LcdTheme, OutputMode};
+use wturval_core::config::{Action, AppConfig, LcdConfig, LcdMode, LcdTheme, OutputMode};
 use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
 use wturval_core::hid::{HidController, HidEvent};
 use wturval_core::lcd::{encode_frame_packets, image_to_bgr565_stretched, LcdDevice};
 use wturval_core::lcd_render::{
-    cells_from_layer, hud_status_from_profile, render_grid_with_cfg_at, render_text_widget,
-    CellView, HudStatus, WidgetLine,
+    cells_from_layer, hud_status_from_profile, render_grid_with_cfg_at, render_now_playing,
+    render_text_widget, CellView, HudStatus, MediaPlaybackState, NowPlayingView, WidgetLine,
 };
 use wturval_core::pipeline::{AxisPipeline, AxisValues};
 
@@ -30,6 +31,7 @@ use crate::idle::{media_kind, IdleManager, IdlePhase, IdleTransition, MediaKind}
 use crate::input::InputEmulator;
 use crate::ipc::{spawn_ipc_server, AxesBroadcaster, DaemonStatusSnapshot, IpcCommand};
 use crate::media::MediaPlayer;
+use crate::now_playing::NowPlayingMonitor;
 
 #[derive(Parser)]
 #[command(name = "wturval-daemon", about = "Background daemon for WturVal SpaceMouse Enterprise")]
@@ -76,6 +78,10 @@ enum LcdJobKind {
         soft_brightness: f32,
         wave_phase: f32,
     },
+    RenderNowPlaying {
+        view: Box<NowPlayingView>,
+        soft_brightness: f32,
+    },
     RenderWidget {
         title: String,
         lines: Vec<WidgetLine>,
@@ -104,6 +110,10 @@ impl LcdJob {
                 soft_brightness,
                 wave_phase,
             } => render_grid_with_cfg_at(&status, &cells, &lcd_cfg, soft_brightness, wave_phase).ok(),
+            LcdJobKind::RenderNowPlaying {
+                view,
+                soft_brightness,
+            } => render_now_playing(&view, soft_brightness).ok(),
             LcdJobKind::RenderWidget {
                 title,
                 lines,
@@ -470,6 +480,7 @@ struct DaemonState {
     active_process: Option<String>,
     profile_idx: usize,
     layer_idx: usize,
+    lcd_mode: LcdMode,
     lock_rotation: bool,
     lock_translation: bool,
     dominant_axis: bool,
@@ -501,6 +512,7 @@ impl DaemonState {
             active_process: None,
             profile_idx: 0,
             layer_idx: 0,
+            lcd_mode: LcdMode::Keys,
             lock_rotation: false,
             lock_translation: false,
             dominant_axis: false,
@@ -590,7 +602,12 @@ impl DaemonState {
         }
     }
 
-    fn build_lcd_job(&self, wave_phase: f32, urgent: bool) -> LcdJob {
+    fn build_lcd_job(
+        &self,
+        wave_phase: f32,
+        now_playing: Option<&NowPlayingView>,
+        urgent: bool,
+    ) -> LcdJob {
         let kind = match &self.display_override {
             DisplayOverride::TextWidget { title, lines } => LcdJobKind::RenderWidget {
                 title: title.clone(),
@@ -599,6 +616,10 @@ impl DaemonState {
             },
             DisplayOverride::Screensaver(path) => LcdJobKind::RenderImage {
                 path: path.clone(),
+                soft_brightness: self.soft_brightness,
+            },
+            DisplayOverride::None if self.lcd_mode == LcdMode::Media => LcdJobKind::RenderNowPlaying {
+                view: Box::new(now_playing.cloned().unwrap_or_default()),
                 soft_brightness: self.soft_brightness,
             },
             DisplayOverride::None => {
@@ -643,6 +664,7 @@ fn sync_snapshot(
         g.profile_name = profile.name.clone();
         g.layer_name = layer.name.clone();
         g.layer_index = state.layer_idx;
+        g.lcd_mode = state.lcd_mode;
         g.lock_rotation = eff.lock_rotation;
         g.lock_translation = eff.lock_translation;
         g.dominant_axis = eff.dominant_axis;
@@ -705,6 +727,7 @@ fn apply_lcd_frame(
     lcd_worker: &LcdWorker,
     sleeping: bool,
     wave_phase: f32,
+    now_playing: &NowPlayingMonitor,
 ) {
     let want_b = state.hw_backlight_percent(sleeping);
     let want_led = if sleeping && state.cfg.lcd.idle_turn_off_led {
@@ -743,7 +766,8 @@ fn apply_lcd_frame(
     if sleeping {
         return;
     }
-    lcd_worker.submit(state.build_lcd_job(wave_phase, true));
+    let np_view = (state.lcd_mode == LcdMode::Media).then(|| now_playing.snapshot());
+    lcd_worker.submit(state.build_lcd_job(wave_phase, np_view.as_ref(), true));
 }
 
 fn action_allowed_while_gui_focused(action: &Action) -> bool {
@@ -756,6 +780,8 @@ fn action_allowed_while_gui_focused(action: &Action) -> bool {
             | Action::CycleSpeed
             | Action::NextLayer
             | Action::SwitchLayer { .. }
+            | Action::ToggleLcdMode { .. }
+            | Action::CycleLcdMode
     )
 }
 
@@ -766,40 +792,64 @@ fn handle_action(
     hid: Option<&HidController>,
     lcd_worker: &LcdWorker,
     wave_phase: f32,
+    now_playing: &NowPlayingMonitor,
 ) {
     match action {
         Action::None => {}
         Action::NextLayer => {
             let len = state.profile_mut_and_layer().0.layers.len().max(1);
             state.layer_idx = (state.layer_idx + 1) % len;
+            state.lcd_mode = LcdMode::Keys;
+            now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::SwitchLayer { index } => {
             let len = state.profile_mut_and_layer().0.layers.len().max(1);
             state.layer_idx = (*index).min(len - 1);
+            state.lcd_mode = LcdMode::Keys;
+            now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+        }
+        Action::ToggleLcdMode { mode } => {
+            state.lcd_mode = if state.lcd_mode == *mode {
+                LcdMode::Keys
+            } else {
+                *mode
+            };
+            state.display_override = DisplayOverride::None;
+            now_playing.set_active(state.lcd_mode == LcdMode::Media);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+        }
+        Action::CycleLcdMode => {
+            state.lcd_mode = match state.lcd_mode {
+                LcdMode::Keys => LcdMode::Media,
+                LcdMode::Media => LcdMode::Keys,
+            };
+            state.display_override = DisplayOverride::None;
+            now_playing.set_active(state.lcd_mode == LcdMode::Media);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::ToggleLockRotation => {
             state.lock_rotation = !state.lock_rotation;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::ToggleLockTranslation => {
             state.lock_translation = !state.lock_translation;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::ToggleDominantAxis => {
             state.dominant_axis = !state.dominant_axis;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::ToggleLed => {
             state.led_on = !state.led_on;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::CycleSpeed => {
             state.speed_step = (state.speed_step + 1) % 4;
-            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase);
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::OpenConfig => {
             tray::launch_configurator_or_config(&state.config_path);
@@ -848,6 +898,37 @@ where
     (out, motion_count, disconnect_err)
 }
 
+#[derive(PartialEq, Eq)]
+struct MediaFrameSig {
+    title: String,
+    artist: String,
+    status: MediaPlaybackState,
+    pos_sec: u64,
+    dur_sec: u64,
+    bars_q: [u8; 24],
+    has_audio: bool,
+    has_cover: bool,
+}
+
+impl MediaFrameSig {
+    fn from_view(v: &NowPlayingView) -> Self {
+        let mut bars_q = [0u8; 24];
+        for (i, &b) in v.bars.iter().enumerate() {
+            bars_q[i] = (b.clamp(0.0, 1.0) * 8.0).round() as u8;
+        }
+        Self {
+            title: v.title.clone(),
+            artist: v.artist.clone(),
+            status: v.status,
+            pos_sec: v.position_ms / 1000,
+            dur_sec: v.duration_ms / 1000,
+            bars_q,
+            has_audio: v.has_audio_signal,
+            has_cover: v.cover_rgba.is_some(),
+        }
+    }
+}
+
 fn run_daemon_loop(
     config_path: PathBuf,
     cfg: AppConfig,
@@ -866,12 +947,14 @@ fn run_daemon_loop(
 
     let mut hid: Option<HidController> = None;
     let lcd_worker = LcdWorker::spawn(Arc::clone(&shutdown));
+    let now_playing = NowPlayingMonitor::spawn(Arc::clone(&shutdown));
     let mut last_lcd_tel_gen = 0u64;
     let mut last_lcd_connected = false;
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
     let mut last_input_activity = Instant::now();
+    let mut last_puck_activity = Instant::now() - Duration::from_secs(2);
     let mut last_os_input_tick = window::last_system_input_tick();
     let mut last_active_motion_rx: Option<Instant> = None;
     let mut hid_gap_max_at = Instant::now();
@@ -881,6 +964,8 @@ fn run_daemon_loop(
     let mut motion_snapshot_pending = false;
     let mut wave_phase = 0.0f32;
     let mut last_wave_tick = Instant::now();
+    let mut last_media_tick = Instant::now();
+    let mut last_media_sig: Option<MediaFrameSig> = None;
     let mut media_player: Option<MediaPlayer> = None;
 
     println!(
@@ -899,7 +984,7 @@ fn run_daemon_loop(
                 state.applied_hw_brightness = None;
                 state.applied_led_mask = None;
                 lcd_worker.set_hid_connected(true);
-                apply_lcd_frame(&mut state, Some(&h), &lcd_worker, false, wave_phase);
+                apply_lcd_frame(&mut state, Some(&h), &lcd_worker, false, wave_phase, &now_playing);
                 hid = Some(h);
                 snapshot_dirty = true;
             }
@@ -911,13 +996,13 @@ fn run_daemon_loop(
                 IpcCommand::ShowTextWidget { title, lines } => {
                     media_player = None;
                     state.display_override = DisplayOverride::TextWidget { title, lines };
-                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     snapshot_dirty = true;
                 }
                 IpcCommand::ClearWidget => {
                     media_player = None;
                     state.display_override = DisplayOverride::None;
-                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     snapshot_dirty = true;
                 }
                 IpcCommand::ReloadConfig => {
@@ -944,28 +1029,52 @@ fn run_daemon_loop(
                             state.switch_profile_for_process(proc_copy.as_deref());
                         }
                         if media_player.is_none() {
-                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                         }
                         snapshot_dirty = true;
                     }
                 }
                 IpcCommand::ToggleLed => {
                     state.led_on = !state.led_on;
-                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     snapshot_dirty = true;
                 }
                 IpcCommand::NextLayer => {
                     media_player = None;
                     let len = state.profile_mut_and_layer().0.layers.len().max(1);
                     state.layer_idx = (state.layer_idx + 1) % len;
+                    state.lcd_mode = LcdMode::Keys;
+                    now_playing.set_active(false);
                     state.display_override = DisplayOverride::None;
-                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
+                    snapshot_dirty = true;
+                }
+                IpcCommand::SetLcdMode(mode) => {
+                    media_player = None;
+                    state.lcd_mode = mode;
+                    state.display_override = DisplayOverride::None;
+                    now_playing.set_active(state.lcd_mode == LcdMode::Media);
+                    last_media_sig = None;
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
+                    snapshot_dirty = true;
+                }
+                IpcCommand::CycleLcdMode => {
+                    media_player = None;
+                    state.lcd_mode = match state.lcd_mode {
+                        LcdMode::Keys => LcdMode::Media,
+                        LcdMode::Media => LcdMode::Keys,
+                    };
+                    state.display_override = DisplayOverride::None;
+                    now_playing.set_active(state.lcd_mode == LcdMode::Media);
+                    last_media_sig = None;
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     snapshot_dirty = true;
                 }
                 IpcCommand::SetSoftBrightness(val) => {
                     state.soft_brightness = val.clamp(0.05, 1.0);
                     if media_player.is_none() {
-                        apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                        last_media_sig = None;
+                        apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     }
                     snapshot_dirty = true;
                 }
@@ -997,7 +1106,7 @@ fn run_daemon_loop(
                         if matches!(state.display_override, DisplayOverride::None)
                             && idle_mgr.phase() == IdlePhase::Active
                         {
-                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                         }
                     }
                 }
@@ -1061,6 +1170,7 @@ fn run_daemon_loop(
                                     }
                                     last_active_motion_rx = Some(t);
                                     last_input_activity = t;
+                                    last_puck_activity = t;
                                     lcd_worker.cancel_non_urgent();
                                 } else {
                                     last_active_motion_rx = None;
@@ -1090,7 +1200,9 @@ fn run_daemon_loop(
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
                                 snapshot_dirty = true;
                                 if *mask != 0 {
-                                    last_input_activity = Instant::now();
+                                    let t = Instant::now();
+                                    last_input_activity = t;
+                                    last_puck_activity = t;
                                     lcd_worker.cancel_non_urgent();
                                     user_active = true;
                                 }
@@ -1101,7 +1213,9 @@ fn run_daemon_loop(
                                     state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
-                                last_input_activity = Instant::now();
+                                let t = Instant::now();
+                                last_input_activity = t;
+                                last_puck_activity = t;
                                 lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
@@ -1112,7 +1226,9 @@ fn run_daemon_loop(
                                     state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
-                                last_input_activity = Instant::now();
+                                let t = Instant::now();
+                                last_input_activity = t;
+                                last_puck_activity = t;
                                 lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
@@ -1127,7 +1243,9 @@ fn run_daemon_loop(
                             if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
                                 state.display_override = DisplayOverride::None;
                             }
-                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                            now_playing.set_active(state.lcd_mode == LcdMode::Media);
+                            last_media_sig = None;
+                            apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                             snapshot_dirty = true;
                         }
 
@@ -1156,7 +1274,15 @@ fn run_daemon_loop(
                             };
                             if let Some(a) = bound {
                                 if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
-                                    handle_action(&a, &mut state, &input, hid.as_ref(), &lcd_worker, wave_phase);
+                                    handle_action(
+                                        &a,
+                                        &mut state,
+                                        &input,
+                                        hid.as_ref(),
+                                        &lcd_worker,
+                                        wave_phase,
+                                        &now_playing,
+                                    );
                                     snapshot_dirty = true;
                                 }
                             }
@@ -1216,7 +1342,15 @@ fn run_daemon_loop(
                 };
                 if let Some(a) = bound {
                     if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
-                        handle_action(&a, &mut state, &input, hid.as_ref(), &lcd_worker, wave_phase);
+                        handle_action(
+                            &a,
+                            &mut state,
+                            &input,
+                            hid.as_ref(),
+                            &lcd_worker,
+                            wave_phase,
+                            &now_playing,
+                        );
                         snapshot_dirty = true;
                     }
                 }
@@ -1226,6 +1360,7 @@ fn run_daemon_loop(
         match idle_mgr.tick(Instant::now(), &state.cfg.lcd, &state.cfg.screensaver) {
             IdleTransition::ShowScreensaver(path) => {
                 media_player = None;
+                now_playing.set_active(false);
                 state.display_override = DisplayOverride::Screensaver(path.clone());
                 if matches!(media_kind(&path), Some(MediaKind::Gif | MediaKind::Video)) {
                     let want_b = state.hw_backlight_percent(false);
@@ -1243,13 +1378,14 @@ fn run_daemon_loop(
                         eprintln!("[LCD] Failed to open animated screensaver: {}", path.display());
                     }
                 } else {
-                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase);
+                    apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                 }
                 snapshot_dirty = true;
             }
             IdleTransition::EnterSleep { .. } => {
                 media_player = None;
-                apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, true, wave_phase);
+                now_playing.set_active(false);
+                apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, true, wave_phase, &now_playing);
                 snapshot_dirty = true;
             }
             IdleTransition::WakeUp | IdleTransition::None => {}
@@ -1268,27 +1404,44 @@ fn run_daemon_loop(
         } else if hid.is_some()
             && idle_mgr.phase() == IdlePhase::Active
             && matches!(state.display_override, DisplayOverride::None)
-            && state.cfg.lcd.theme == LcdTheme::Admiralty
-            && state.cfg.lcd.wave_fps > 0
-            && last_input_activity.elapsed() >= Duration::from_secs(3)
         {
-            if let Some(tick) = window::last_system_input_tick() {
-                if last_os_input_tick != Some(tick) {
-                    last_os_input_tick = Some(tick);
-                    if state.should_pause_waves_on_os_input() {
-                        last_input_activity = Instant::now();
-                        lcd_worker.cancel_non_urgent();
+            if state.lcd_mode == LcdMode::Media {
+                // Zero-jitter 6DoF priority: freeze waveform while puck/buttons are active + 600 ms settle.
+                if last_puck_activity.elapsed() >= Duration::from_millis(600) {
+                    let fps = state.cfg.lcd.media_fps.clamp(1, MAX_SAFE_WAVE_FPS);
+                    let interval = Duration::from_millis(1000 / (fps as u64));
+                    if last_media_tick.elapsed() >= interval {
+                        last_media_tick = Instant::now();
+                        let view = now_playing.snapshot();
+                        let sig = MediaFrameSig::from_view(&view);
+                        if last_media_sig.as_ref() != Some(&sig) {
+                            last_media_sig = Some(sig);
+                            lcd_worker.submit(state.build_lcd_job(wave_phase, Some(&view), false));
+                        }
                     }
                 }
-            }
-            if last_input_activity.elapsed() >= Duration::from_secs(3) {
-                let fps = clamp_wave_fps(state.cfg.lcd.wave_fps);
-                if fps > 0 {
-                    let interval = Duration::from_millis(1000 / (fps as u64));
-                    if last_wave_tick.elapsed() >= interval {
-                        last_wave_tick = Instant::now();
-                        wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
-                        lcd_worker.submit(state.build_lcd_job(wave_phase, false));
+            } else if state.cfg.lcd.theme == LcdTheme::Admiralty
+                && state.cfg.lcd.wave_fps > 0
+                && last_input_activity.elapsed() >= Duration::from_secs(3)
+            {
+                if let Some(tick) = window::last_system_input_tick() {
+                    if last_os_input_tick != Some(tick) {
+                        last_os_input_tick = Some(tick);
+                        if state.should_pause_waves_on_os_input() {
+                            last_input_activity = Instant::now();
+                            lcd_worker.cancel_non_urgent();
+                        }
+                    }
+                }
+                if last_input_activity.elapsed() >= Duration::from_secs(3) {
+                    let fps = clamp_wave_fps(state.cfg.lcd.wave_fps);
+                    if fps > 0 {
+                        let interval = Duration::from_millis(1000 / (fps as u64));
+                        if last_wave_tick.elapsed() >= interval {
+                            last_wave_tick = Instant::now();
+                            wave_phase = (wave_phase + 0.11 * (5.0 / (fps as f32))) % 628.3185;
+                            lcd_worker.submit(state.build_lcd_job(wave_phase, None, false));
+                        }
                     }
                 }
             }
@@ -1323,6 +1476,7 @@ fn run_daemon_loop(
         }
     }
 
+    now_playing.shutdown();
     lcd_worker.shutdown();
     turn_off_device_display(hid.as_ref());
     Ok(())
@@ -1632,6 +1786,10 @@ mod tests {
         assert!(super::action_allowed_while_gui_focused(&Action::CycleSpeed));
         assert!(super::action_allowed_while_gui_focused(&Action::NextLayer));
         assert!(super::action_allowed_while_gui_focused(&Action::SwitchLayer { index: 1 }));
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleLcdMode {
+            mode: wturval_core::config::LcdMode::Media
+        }));
+        assert!(super::action_allowed_while_gui_focused(&Action::CycleLcdMode));
         assert!(!super::action_allowed_while_gui_focused(&Action::Key {
             key: "Tab".to_string()
         }));

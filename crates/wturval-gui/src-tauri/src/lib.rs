@@ -33,6 +33,8 @@ pub struct DaemonStatus {
     pub profile_name: String,
     pub layer_name: String,
     pub layer_index: usize,
+    #[serde(default)]
+    pub lcd_mode: String,
     pub lock_rotation: bool,
     pub lock_translation: bool,
     pub dominant_axis: bool,
@@ -406,11 +408,12 @@ async fn get_daemon_status() -> Option<DaemonStatus> {
 }
 
 #[tauri::command]
-async fn daemon_control(action: String, value: Option<f32>) -> Result<bool, String> {
+async fn daemon_control(action: String, value: Option<f32>, mode: Option<String>) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let payload = serde_json::json!({
             "action": action,
             "value": value,
+            "mode": mode,
         })
         .to_string();
         Ok(http_local_request("POST", "/control", Some(&payload), 250).is_some())
