@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use wturval_core::config::LcdMode;
-use wturval_core::lcd_render::WidgetLine;
+use wturval_core::lcd_render::{render_now_playing_png, WidgetLine};
+
+use crate::now_playing::NowPlayingReader;
 
 #[derive(Clone, Copy)]
 struct AxesShared {
@@ -254,11 +256,17 @@ struct ControlReq {
     mode: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PreviewMediaReq {
+    soft_brightness: Option<f32>,
+}
+
 pub fn spawn_ipc_server(
     port: u16,
     snapshot: Arc<Mutex<DaemonStatusSnapshot>>,
     tx: Sender<IpcCommand>,
     axes_bus: AxesBroadcaster,
+    np_reader: NowPlayingReader,
     shutdown: Arc<AtomicBool>,
 ) -> anyhow::Result<thread::JoinHandle<()>> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
@@ -268,7 +276,7 @@ pub fn spawn_ipc_server(
         while !shutdown.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    handle_client(stream, &snapshot, &tx, &axes_bus, &shutdown);
+                    handle_client(stream, &snapshot, &tx, &axes_bus, &np_reader, &shutdown);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(2));
@@ -348,6 +356,7 @@ fn handle_client(
     snapshot: &Arc<Mutex<DaemonStatusSnapshot>>,
     tx: &Sender<IpcCommand>,
     axes_bus: &AxesBroadcaster,
+    np_reader: &NowPlayingReader,
     shutdown: &Arc<AtomicBool>,
 ) {
     let _ = stream.set_nodelay(true);
@@ -404,6 +413,30 @@ fn handle_client(
                 Err(_) => "{}".into(),
             };
             write_json_response(&mut stream, "200 OK", &json);
+        }
+        ("POST", "/preview/media") => {
+            let soft = serde_json::from_slice::<PreviewMediaReq>(&body)
+                .ok()
+                .and_then(|r| r.soft_brightness)
+                .unwrap_or(0.5);
+            let view = np_reader.snapshot();
+            match render_now_playing_png(&view, soft) {
+                Ok(png) => {
+                    let b64 = base64_encode(&png);
+                    write_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &format!(r#"{{"ok":true,"png_b64":"{b64}"}}"#),
+                    );
+                }
+                Err(e) => {
+                    write_json_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &format!(r#"{{"ok":false,"error":"{e}"}}"#),
+                    );
+                }
+            }
         }
         ("POST", "/widget/text") => match serde_json::from_slice::<TextWidgetReq>(&body) {
             Ok(req) => {

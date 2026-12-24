@@ -935,6 +935,7 @@ fn run_daemon_loop(
     snapshot: Arc<Mutex<DaemonStatusSnapshot>>,
     axes_bus: AxesBroadcaster,
     rx: Receiver<IpcCommand>,
+    now_playing: NowPlayingMonitor,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let udp = UdpSocket::bind("127.0.0.1:0")?;
@@ -947,10 +948,10 @@ fn run_daemon_loop(
 
     let mut hid: Option<HidController> = None;
     let lcd_worker = LcdWorker::spawn(Arc::clone(&shutdown));
-    let now_playing = NowPlayingMonitor::spawn(Arc::clone(&shutdown));
     let mut last_lcd_tel_gen = 0u64;
     let mut last_lcd_connected = false;
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
+    let mut last_wall_clock = std::time::SystemTime::now();
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
     let mut last_input_activity = Instant::now();
@@ -975,6 +976,25 @@ fn run_daemon_loop(
 
     while !shutdown.load(Ordering::Relaxed) {
         let now = Instant::now();
+        let wall_now = std::time::SystemTime::now();
+        if let Ok(elapsed) = wall_now.duration_since(last_wall_clock) {
+            if elapsed >= Duration::from_secs(12) {
+                eprintln!(
+                    "[PWR] System resume detected (wall jump {}s); refreshing USB/HID handles.",
+                    elapsed.as_secs()
+                );
+                if hid.is_some() {
+                    hid = None;
+                    state.applied_hw_brightness = None;
+                    state.applied_led_mask = None;
+                    last_media_sig = None;
+                    lcd_worker.set_hid_connected(false);
+                    last_reconnect = now - Duration::from_secs(5);
+                    snapshot_dirty = true;
+                }
+            }
+        }
+        last_wall_clock = wall_now;
 
         // 1. Connect / reconnect USB HID & notify LCD worker
         if hid.is_none() && last_reconnect.elapsed() >= Duration::from_secs(1) {
@@ -1627,24 +1647,26 @@ fn main() -> Result<()> {
     let axes_bus = AxesBroadcaster::new();
     let shutdown = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<IpcCommand>();
+    let now_playing = NowPlayingMonitor::spawn(Arc::clone(&shutdown));
 
     let _ipc = spawn_ipc_server(
         cli.ipc_port,
         Arc::clone(&snapshot),
         tx.clone(),
         axes_bus.clone(),
+        now_playing.reader(),
         Arc::clone(&shutdown),
     )?;
     println!("IPC & LCD Widget API listening on http://127.0.0.1:{}", cli.ipc_port);
 
     if cli.no_tray {
-        run_daemon_loop(config_path, cfg, snapshot, axes_bus, rx, shutdown)?;
+        run_daemon_loop(config_path, cfg, snapshot, axes_bus, rx, now_playing, shutdown)?;
     } else {
         let cfg_path_worker = config_path.clone();
         let worker_shutdown = Arc::clone(&shutdown);
         let worker = thread::spawn(move || {
             if let Err(e) =
-                run_daemon_loop(cfg_path_worker, cfg, snapshot, axes_bus, rx, worker_shutdown)
+                run_daemon_loop(cfg_path_worker, cfg, snapshot, axes_bus, rx, now_playing, worker_shutdown)
             {
                 eprintln!("Daemon worker error: {e}");
             }

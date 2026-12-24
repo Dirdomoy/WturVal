@@ -147,6 +147,31 @@ impl NowPlayingMonitor {
         }
     }
 
+    pub fn reader(&self) -> NowPlayingReader {
+        NowPlayingReader {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    pub fn snapshot(&self) -> NowPlayingView {
+        self.reader().snapshot()
+    }
+
+    pub fn shutdown(mut self) {
+        self.set_active(false);
+        self.gate.1.notify_all();
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct NowPlayingReader {
+    shared: Arc<Mutex<SharedNowPlaying>>,
+}
+
+impl NowPlayingReader {
     pub fn snapshot(&self) -> NowPlayingView {
         let Ok(g) = self.shared.lock() else {
             return NowPlayingView::default();
@@ -172,14 +197,6 @@ impl NowPlayingMonitor {
             has_audio_signal: g.has_audio_signal,
         }
     }
-
-    pub fn shutdown(mut self) {
-        self.set_active(false);
-        self.gate.1.notify_all();
-        for h in self.handles.drain(..) {
-            let _ = h.join();
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -193,10 +210,12 @@ mod win_impl {
         GlobalSystemMediaTransportControlsSessionPlaybackStatus,
     };
     use windows::Storage::Streams::{DataReader, InputStreamOptions};
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-        MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        eConsole, eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDevice,
+        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+        WAVEFORMATEXTENSIBLE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -321,6 +340,7 @@ mod win_impl {
             let _com = ComGuard::init_mta();
             let mut cached_key: Option<(String, String, String)> = None;
             let mut cached_cover: Option<Arc<(u32, u32, Vec<u8>)>> = None;
+            let mut cover_attempts: u8 = 0;
 
             while !shutdown.load(Ordering::Relaxed) {
                 if !wait_until_active(&active, &gate, &shutdown) {
@@ -357,6 +377,10 @@ mod win_impl {
                             if cached_key.as_ref() != Some(&key) {
                                 cached_cover = read_thumbnail_mosaic(&props);
                                 cached_key = Some(key);
+                                cover_attempts = 1;
+                            } else if cached_cover.is_none() && cover_attempts < 15 {
+                                cached_cover = read_thumbnail_mosaic(&props);
+                                cover_attempts = cover_attempts.saturating_add(1);
                             }
 
                             if let Ok(mut g) = shared.lock() {
@@ -400,6 +424,8 @@ mod win_impl {
     enum SampleFormat {
         Float32,
         Pcm16,
+        Pcm24,
+        Pcm32,
     }
 
     fn inspect_mix_format(fmt_ptr: *const WAVEFORMATEX) -> Option<(u32, usize, SampleFormat)> {
@@ -420,6 +446,8 @@ mod win_impl {
         let sample_fmt = match wf.wFormatTag {
             WAVE_FORMAT_IEEE_FLOAT if bits == 32 => SampleFormat::Float32,
             WAVE_FORMAT_PCM if bits == 16 => SampleFormat::Pcm16,
+            WAVE_FORMAT_PCM if bits == 24 => SampleFormat::Pcm24,
+            WAVE_FORMAT_PCM if bits == 32 => SampleFormat::Pcm32,
             WAVE_FORMAT_EXTENSIBLE => {
                 let ext = unsafe { &*fmt_ptr.cast::<WAVEFORMATEXTENSIBLE>() };
                 let sub = unsafe { std::ptr::read_unaligned(std::ptr::addr_of!(ext.SubFormat)) };
@@ -427,6 +455,10 @@ mod win_impl {
                     SampleFormat::Float32
                 } else if sub == SUBTYPE_PCM && bits == 16 {
                     SampleFormat::Pcm16
+                } else if sub == SUBTYPE_PCM && bits == 24 {
+                    SampleFormat::Pcm24
+                } else if sub == SUBTYPE_PCM && bits == 32 {
+                    SampleFormat::Pcm32
                 } else {
                     return None;
                 }
@@ -436,6 +468,50 @@ mod win_impl {
         Some((sample_rate, channels, sample_fmt))
     }
 
+    fn device_id_string(dev: &IMMDevice) -> String {
+        let Ok(pwstr) = (unsafe { dev.GetId() }) else {
+            return String::new();
+        };
+        let s = unsafe { pwstr.to_string().unwrap_or_default() };
+        unsafe {
+            CoTaskMemFree(Some(pwstr.0.cast()));
+        }
+        s
+    }
+
+    fn pick_active_render_endpoint(
+        enumerator: &IMMDeviceEnumerator,
+    ) -> windows::core::Result<(IMMDevice, String, f32)> {
+        let mut best: Option<(IMMDevice, f32)> = None;
+        if let Ok(collection) = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
+        {
+            let count = unsafe { collection.GetCount() }.unwrap_or(0);
+            for i in 0..count {
+                if let Ok(dev) = unsafe { collection.Item(i) } {
+                    let peak = unsafe {
+                        dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                            .and_then(|m| m.GetPeakValue())
+                            .unwrap_or(0.0)
+                    };
+                    if peak > 0.0005 && best.as_ref().is_none_or(|(_, bp)| peak > *bp) {
+                        best = Some((dev, peak));
+                    }
+                }
+            }
+        }
+        if let Some((dev, peak)) = best {
+            let id = device_id_string(&dev);
+            return Ok((dev, id, peak));
+        }
+        let def = unsafe {
+            enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))?
+        };
+        let id = device_id_string(&def);
+        Ok((def, id, 0.0))
+    }
+
     fn run_wasapi_loopback_session(
         active: &AtomicBool,
         shared: &Mutex<SharedNowPlaying>,
@@ -443,7 +519,7 @@ mod win_impl {
     ) -> windows::core::Result<()> {
         let enumerator: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-        let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole)? };
+        let (device, current_id, _) = pick_active_render_endpoint(&enumerator)?;
         let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None)? };
         let fmt_ptr = unsafe { audio_client.GetMixFormat()? };
         let _fmt_guard = CoMemGuard(fmt_ptr);
@@ -468,6 +544,7 @@ mod win_impl {
         let mut ring = Vec::<f32>::with_capacity(512);
         let mut smoothed = [0.0f32; SPECTRUM_BANDS];
         let mut last_signal_at = Instant::now() - Duration::from_secs(10);
+        let mut last_probe_at = Instant::now();
 
         while active.load(Ordering::Acquire) && !shutdown.load(Ordering::Relaxed) {
             let mut got_audio = false;
@@ -515,6 +592,42 @@ mod win_impl {
                                 ring.push(mono);
                             }
                         }
+                        SampleFormat::Pcm24 => {
+                            let bytes = unsafe {
+                                std::slice::from_raw_parts(data_ptr, total_frames * channels * 3)
+                            };
+                            for frame in bytes.chunks_exact(channels * 3) {
+                                let mono = frame
+                                    .as_chunks::<3>()
+                                    .0
+                                    .iter()
+                                    .map(|c| {
+                                        let raw = (c[0] as i32)
+                                            | ((c[1] as i32) << 8)
+                                            | (((c[2] as i8) as i32) << 16);
+                                        (raw as f32) / 8_388_608.0
+                                    })
+                                    .sum::<f32>()
+                                    / (channels as f32);
+                                ring.push(mono);
+                            }
+                        }
+                        SampleFormat::Pcm32 => {
+                            let slice = unsafe {
+                                std::slice::from_raw_parts(
+                                    data_ptr.cast::<i32>(),
+                                    total_frames * channels,
+                                )
+                            };
+                            for frame in slice.chunks_exact(channels) {
+                                let mono = frame
+                                    .iter()
+                                    .map(|&s| (s as f32) / 2_147_483_648.0)
+                                    .sum::<f32>()
+                                    / (channels as f32);
+                                ring.push(mono);
+                            }
+                        }
                     }
                     if ring.len() > 512 {
                         let excess = ring.len() - 512;
@@ -538,6 +651,17 @@ mod win_impl {
             if let Ok(mut g) = shared.lock() {
                 g.bars = smoothed;
                 g.has_audio_signal = has_audio_signal;
+            }
+
+            if last_signal_at.elapsed() >= Duration::from_millis(1000)
+                && last_probe_at.elapsed() >= Duration::from_millis(1000)
+            {
+                last_probe_at = Instant::now();
+                if let Ok((_, best_id, best_peak)) = pick_active_render_endpoint(&enumerator) {
+                    if best_peak > 0.0008 && !best_id.is_empty() && best_id != current_id {
+                        break;
+                    }
+                }
             }
 
             thread::sleep(Duration::from_millis(25));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
   import { daemonControl, pickCellIcon, pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
@@ -16,9 +17,46 @@
   const selectedCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
   const displayWaveFps = $derived(Math.max(0, Math.min(5, cfg?.lcd.wave_fps ?? 5)));
   const displayMediaFps = $derived(Math.max(1, Math.min(5, cfg?.lcd.media_fps ?? 4)));
-  const activeLcdMode = $derived<LcdMode>(store.daemon?.lcd_mode ?? 'keys');
+  const activeLcdMode = $derived<LcdMode>(store.previewMode);
+
+  let reducedMotion = $state(false);
+  let animTimer: ReturnType<typeof setInterval> | null = null;
+
+  function stopAnim(): void {
+    if (animTimer !== null) {
+      clearInterval(animTimer);
+      animTimer = null;
+    }
+  }
+
+  onMount(() => {
+    reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    store.schedulePreview(0);
+  });
+
+  onDestroy(() => {
+    stopAnim();
+  });
+
+  $effect(() => {
+    const mode = activeLcdMode;
+    const theme = cfg?.lcd.theme ?? 'admiralty';
+    const fps = mode === 'media' ? displayMediaFps : theme === 'admiralty' ? displayWaveFps : 0;
+    const active = store.guiActive;
+    stopAnim();
+    if (!active || reducedMotion || fps <= 0) return;
+    const interval = Math.max(180, Math.round(1000 / fps));
+    animTimer = setInterval(() => {
+      store.previewPhase = (store.previewPhase + 0.11 * (5 / fps)) % 628.3185;
+      void store.refreshPreviewFrame();
+    }, interval);
+    return () => stopAnim();
+  });
 
   async function switchLcdMode(mode: LcdMode): Promise<void> {
+    store.previewMode = mode;
+    store.schedulePreview(0);
+    if (!store.daemon) return;
     const ok = await daemonControl('set_lcd_mode', undefined, mode);
     if (ok && store.daemon) {
       store.daemon.lcd_mode = mode;
@@ -108,7 +146,6 @@
         <button
           type="button"
           class={['seg-btn py-1 px-3 text-[12px]', { active: activeLcdMode === 'keys' }]}
-          disabled={!store.daemon}
           onclick={() => switchLcdMode('keys')}
         >
           {t('lcdModeKeys')}
@@ -116,7 +153,6 @@
         <button
           type="button"
           class={['seg-btn py-1 px-3 text-[12px]', { active: activeLcdMode === 'media' }]}
-          disabled={!store.daemon}
           onclick={() => switchLcdMode('media')}
         >
           {t('lcdModeMedia')}

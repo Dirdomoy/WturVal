@@ -5,6 +5,7 @@ import type {
   ConfigPayload,
   DaemonStatus,
   IntegrationStatus,
+  LcdMode,
   SaveResult,
 } from './types';
 
@@ -177,9 +178,17 @@ export async function renderLcdPreview(
   profileIdx: number,
   layerIdx: number,
   config: AppConfig,
+  mode?: LcdMode,
+  phase?: number,
 ): Promise<string | null> {
   if (!isTauri()) return null;
-  return invoke<string>('render_lcd_preview', { profileIdx, layerIdx, config });
+  return invoke<string>('render_lcd_preview', {
+    profileIdx,
+    layerIdx,
+    config,
+    mode: mode ?? null,
+    phase: phase ?? null,
+  });
 }
 
 export async function listButtonCatalog(): Promise<ButtonMeta[]> {

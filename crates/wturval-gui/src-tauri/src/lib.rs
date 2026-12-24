@@ -9,7 +9,10 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use wturval_core::config::AppConfig;
 use wturval_core::device::Button;
-use wturval_core::lcd_render::{cells_from_layer, hud_status_from_profile, render_grid_png};
+use wturval_core::lcd_render::{
+    cells_from_layer, hud_status_from_profile, render_grid_png_at, render_now_playing_png,
+    MediaPlaybackState, NowPlayingView,
+};
 
 const DAEMON_IPC_ADDR: &str = "127.0.0.1:38413";
 
@@ -553,8 +556,42 @@ async fn render_lcd_preview(
     profile_idx: usize,
     layer_idx: usize,
     config: AppConfig,
+    mode: Option<String>,
+    phase: Option<f32>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let ph = phase.unwrap_or(0.0);
+        let soft = config.lcd.soft_brightness;
+        if mode.as_deref() == Some("media") {
+            let payload = serde_json::json!({ "soft_brightness": soft }).to_string();
+            if let Some(body) = http_local_request("POST", "/preview/media", Some(&payload), 200) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(b64) = val.get("png_b64").and_then(|v| v.as_str()) {
+                        return Ok(format!("data:image/png;base64,{b64}"));
+                    }
+                }
+            }
+            let mut bars = [0.0f32; 24];
+            for (i, b) in bars.iter_mut().enumerate() {
+                let s1 = (ph * 1.4 + (i as f32) * 0.45).sin() * 0.5 + 0.5;
+                let s2 = (ph * 0.8 - (i as f32) * 0.22).cos() * 0.5 + 0.5;
+                *b = (0.18 + 0.72 * s1 * s2).clamp(0.0, 1.0);
+            }
+            let demo = NowPlayingView {
+                title: "WturVal — Media Preview".to_string(),
+                artist: "SMTC + WASAPI Loopback".to_string(),
+                album: "Admiralty v7".to_string(),
+                status: MediaPlaybackState::Playing,
+                position_ms: 71_000,
+                duration_ms: 287_000,
+                cover_rgba: None,
+                bars,
+                has_audio_signal: true,
+            };
+            let png = render_now_playing_png(&demo, soft).map_err(|e| format!("{e:#}"))?;
+            return Ok(format!("data:image/png;base64,{}", BASE64.encode(png)));
+        }
+
         if config.profiles.is_empty() {
             return Err("В конфиге нет ни одного профиля".to_string());
         }
@@ -568,7 +605,7 @@ async fn render_lcd_preview(
 
         let status = hud_status_from_profile(profile, l_idx, true);
         let cells = cells_from_layer(layer);
-        let png = render_grid_png(&status, &cells, &config.lcd, config.lcd.soft_brightness)
+        let png = render_grid_png_at(&status, &cells, &config.lcd, soft, ph)
             .map_err(|e| format!("{e:#}"))?;
         Ok(format!("data:image/png;base64,{}", BASE64.encode(png)))
     })

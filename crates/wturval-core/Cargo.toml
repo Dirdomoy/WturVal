@@ -9,7 +9,7 @@ ab_glyph = "0.2"
 anyhow = "1"
 futures-lite = "2"
 hidapi = "2"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 miniz_oxide = "0.8"
 nusb = "0.1"
 resvg = { version = "0.45", default-features = false }

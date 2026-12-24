@@ -443,14 +443,6 @@ fn draw_icon_pixmap(pixmap: &mut Pixmap, icon: &Pixmap, x: f32, y: f32) {
     );
 }
 
-fn render_grid_pixmap(
-    status: &HudStatus,
-    cells: &[CellView; 12],
-    lcd_cfg: &LcdConfig,
-) -> Result<Pixmap> {
-    render_grid_pixmap_at(status, cells, lcd_cfg, 0.0)
-}
-
 fn fill_circle_crisp(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
     if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
         let mut paint = Paint::default();
@@ -1178,14 +1170,7 @@ pub fn render_grid(
     render_grid_with_cfg(status, cells, &LcdConfig::default(), soft_brightness)
 }
 
-/// Renders the 640x150 LCD grid to a PNG preview matching Silent PWM brightness scaling.
-pub fn render_grid_png(
-    status: &HudStatus,
-    cells: &[CellView; 12],
-    lcd_cfg: &LcdConfig,
-    soft_brightness: f32,
-) -> Result<Vec<u8>> {
-    let mut pixmap = render_grid_pixmap(status, cells, lcd_cfg)?;
+fn encode_pixmap_png_scaled(mut pixmap: Pixmap, soft_brightness: f32) -> Result<Vec<u8>> {
     let scale = soft_brightness.clamp(0.05, 1.0);
     if (scale - 1.0).abs() > f32::EPSILON {
         for px in pixmap.data_mut().as_chunks_mut::<4>().0 {
@@ -1196,6 +1181,28 @@ pub fn render_grid_png(
         }
     }
     pixmap.encode_png().context("failed to encode LCD preview PNG")
+}
+
+/// Renders the 640x150 LCD grid at the given wave phase to a PNG preview matching Silent PWM scaling.
+pub fn render_grid_png_at(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    soft_brightness: f32,
+    wave_phase: f32,
+) -> Result<Vec<u8>> {
+    let pixmap = render_grid_pixmap_at(status, cells, lcd_cfg, wave_phase)?;
+    encode_pixmap_png_scaled(pixmap, soft_brightness)
+}
+
+/// Renders the 640x150 LCD grid to a PNG preview matching Silent PWM brightness scaling.
+pub fn render_grid_png(
+    status: &HudStatus,
+    cells: &[CellView; 12],
+    lcd_cfg: &LcdConfig,
+    soft_brightness: f32,
+) -> Result<Vec<u8>> {
+    render_grid_png_at(status, cells, lcd_cfg, soft_brightness, 0.0)
 }
 
 fn pixmap_to_bgr565(pixmap: &Pixmap, soft_brightness: f32) -> Vec<u16> {
@@ -1463,6 +1470,12 @@ fn render_now_playing_pixmap(view: &NowPlayingView) -> Result<Pixmap> {
 pub fn render_now_playing(view: &NowPlayingView, soft_brightness: f32) -> Result<Vec<u16>> {
     let pixmap = render_now_playing_pixmap(view)?;
     Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
+}
+
+/// Renders the 640x150 Admiralty Now Playing widget to a PNG preview matching Silent PWM scaling.
+pub fn render_now_playing_png(view: &NowPlayingView, soft_brightness: f32) -> Result<Vec<u8>> {
+    let pixmap = render_now_playing_pixmap(view)?;
+    encode_pixmap_png_scaled(pixmap, soft_brightness)
 }
 
 /// Renders a generic 640x150 text widget (for Twitch chat, OBS status, or custom feeds)
@@ -1742,11 +1755,18 @@ mod tests {
             *px = image::Rgba([((x * 4) % 255) as u8, ((y * 4) % 255) as u8, 128, 255]);
         }
         let mut png_bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgba8(img)
+        image::DynamicImage::ImageRgba8(img.clone())
             .write_to(&mut png_bytes, image::ImageFormat::Png)
             .unwrap();
         let cover = decode_cover_mosaic_rgba(png_bytes.get_ref(), 50);
         assert!(cover.is_some());
+
+        let mut webp_bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut webp_bytes, image::ImageFormat::WebP)
+            .unwrap();
+        let webp_cover = decode_cover_mosaic_rgba(webp_bytes.get_ref(), 50);
+        assert!(webp_cover.is_some(), "WebP cover decoding must succeed");
 
         let mut bars = [0.0f32; 24];
         for (i, b) in bars.iter_mut().enumerate() {
@@ -1763,6 +1783,9 @@ mod tests {
             bars,
             has_audio_signal: true,
         };
+
+        let preview_png = render_now_playing_png(&active_view, 0.7).unwrap();
+        assert_eq!(&preview_png[..8], b"\x89PNG\r\n\x1a\n");
 
         for view in [active_view, NowPlayingView::default()] {
             let bmp = render_now_playing(&view, 0.5).unwrap();

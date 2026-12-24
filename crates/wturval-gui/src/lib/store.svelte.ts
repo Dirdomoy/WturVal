@@ -18,6 +18,7 @@ import type {
   IntegrationStatus,
   LayerConfig,
   LcdCellConfig,
+  LcdMode,
   NavTab,
   ProfileConfig,
 } from './types';
@@ -36,6 +37,7 @@ function daemonMetaEqual(a: DaemonStatus | null, b: DaemonStatus | null): boolea
     a.profile_name !== b.profile_name ||
     a.layer_name !== b.layer_name ||
     a.layer_index !== b.layer_index ||
+    a.lcd_mode !== b.lcd_mode ||
     a.lock_rotation !== b.lock_rotation ||
     a.lock_translation !== b.lock_translation ||
     a.dominant_axis !== b.dominant_axis ||
@@ -82,6 +84,9 @@ export class AppStore {
   selectedButtonId = $state<string>('key1');
 
   lcdPreviewUrl = $state<string | null>(null);
+  previewMode = $state<LcdMode>('keys');
+  previewPhase = 0;
+  private previewInFlight = false;
   loading = $state<boolean>(true);
   saving = $state<boolean>(false);
   daemonBusy = $state<boolean>(false);
@@ -391,6 +396,10 @@ export class AppStore {
     const tick = async () => {
       if (this.stopped) return;
       const next = await getDaemonStatus();
+      if (next?.lcd_mode && next.lcd_mode !== this.daemon?.lcd_mode) {
+        this.previewMode = next.lcd_mode;
+        this.schedulePreview(0);
+      }
       if (!daemonMetaEqual(this.daemon, next)) {
         this.daemon = next;
       }
@@ -411,17 +420,30 @@ export class AppStore {
     void tick();
   }
 
+  async refreshPreviewFrame(): Promise<void> {
+    if (!this.config || this.previewInFlight) return;
+    this.previewInFlight = true;
+    try {
+      const plain = $state.snapshot(this.config) as AppConfig;
+      const url = await renderLcdPreview(
+        this.profileIdx,
+        this.layerIdx,
+        plain,
+        this.previewMode,
+        this.previewPhase,
+      );
+      if (url) this.lcdPreviewUrl = url;
+    } catch {
+      // Keep last valid preview if transient error occurs
+    } finally {
+      this.previewInFlight = false;
+    }
+  }
+
   schedulePreview(delayMs = 120): void {
     if (this.previewTimer) clearTimeout(this.previewTimer);
-    this.previewTimer = setTimeout(async () => {
-      if (!this.config) return;
-      try {
-        const plain = $state.snapshot(this.config) as AppConfig;
-        const url = await renderLcdPreview(this.profileIdx, this.layerIdx, plain);
-        if (url) this.lcdPreviewUrl = url;
-      } catch {
-        // Keep last valid preview if transient error occurs
-      }
+    this.previewTimer = setTimeout(() => {
+      void this.refreshPreviewFrame();
     }, delayMs);
   }
 
