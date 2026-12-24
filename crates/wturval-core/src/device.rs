@@ -205,6 +205,29 @@ impl Button {
         }
     }
 
+    /// Returns `Some(0..=11)` for the 12 LCD function keys, or `None` for the 19 fixed keys.
+    pub const fn function_index(self) -> Option<usize> {
+        match self {
+            Self::Key1 => Some(0),
+            Self::Key2 => Some(1),
+            Self::Key3 => Some(2),
+            Self::Key4 => Some(3),
+            Self::Key5 => Some(4),
+            Self::Key6 => Some(5),
+            Self::Key7 => Some(6),
+            Self::Key8 => Some(7),
+            Self::Key9 => Some(8),
+            Self::Key10 => Some(9),
+            Self::Key11 => Some(10),
+            Self::Key12 => Some(11),
+            _ => None,
+        }
+    }
+
+    pub const fn is_function_key(self) -> bool {
+        self.function_index().is_some()
+    }
+
     /// Canonical bit index (0..31) matching `Button::ALL` order for compact telemetry masks.
     pub const fn bit_index(self) -> u8 {
         match self {

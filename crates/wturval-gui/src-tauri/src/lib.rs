@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use wturval_core::config::AppConfig;
 use wturval_core::device::Button;
 use wturval_core::lcd_render::{
-    cells_from_layer, hud_status_from_profile, render_grid_png_at, render_now_playing_png,
+    cells_from_slice, hud_status_from_profile, render_grid_png_at, render_now_playing_png,
     MediaPlaybackState, NowPlayingView,
 };
 
@@ -36,6 +36,8 @@ pub struct DaemonStatus {
     pub profile_name: String,
     pub layer_name: String,
     pub layer_index: usize,
+    #[serde(default)]
+    pub global_overlay_layer: Option<usize>,
     #[serde(default)]
     pub lcd_mode: String,
     pub lock_rotation: bool,
@@ -598,13 +600,18 @@ async fn render_lcd_preview(
         let p_idx = profile_idx.min(config.profiles.len() - 1);
         let profile = &config.profiles[p_idx];
         let l_idx = layer_idx.min(profile.layers.len().saturating_sub(1));
-        let layer = profile
-            .layers
-            .get(l_idx)
-            .ok_or_else(|| "В профиле нет ни одного слоя".to_string())?;
+        if profile.layers.is_empty() {
+            return Err("В профиле нет ни одного слоя".to_string());
+        }
 
-        let status = hud_status_from_profile(profile, l_idx, true);
-        let cells = cells_from_layer(layer);
+        let mut status = hud_status_from_profile(profile, l_idx, true);
+        let eff_axis = config.resolve_axis_config(p_idx);
+        status.lock_rotation = eff_axis.lock_rotation;
+        status.lock_translation = eff_axis.lock_translation;
+        status.dominant_axis = eff_axis.dominant_axis;
+        status.speed_label = format!("{:.1}x", eff_axis.global_speed);
+        let resolved_cells = config.resolve_lcd_cells(p_idx, l_idx, None);
+        let cells = cells_from_slice(&resolved_cells);
         let png = render_grid_png_at(&status, &cells, &config.lcd, soft, ph)
             .map_err(|e| format!("{e:#}"))?;
         Ok(format!("data:image/png;base64,{}", BASE64.encode(png)))

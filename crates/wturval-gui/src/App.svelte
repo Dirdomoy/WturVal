@@ -302,7 +302,7 @@
               >
                 {addingProfile ? t('cancel') : t('newProfileBtn')}
               </button>
-              {#if store.config.profiles.length > 1}
+              {#if store.config.profiles.length > 1 && !store.isGlobalProfile}
                 <button
                   type="button"
                   class="text-[12px] text-[var(--text-muted)] hover:text-[#ffb299]"
@@ -322,9 +322,14 @@
                 class={['prof-btn', { active: store.profileIdx === idx }]}
                 onclick={() => store.selectProfile(idx)}
               >
-                <span class="truncate">{profile.name}</span>
+                <span class="inline-flex items-center gap-1.5 truncate">
+                  {#if idx === store.globalProfileIndex}
+                    <span class="w-1.5 h-1.5 rounded-full bg-[#4ea89b] shrink-0" title={t('globalBadge')}></span>
+                  {/if}
+                  <span class="truncate">{profile.name}</span>
+                </span>
                 <span class="mono text-[10.5px] opacity-75 ml-1.5 shrink-0">
-                  {profileModeLabel(profile.output_mode)}
+                  {idx === store.globalProfileIndex ? t('globalBadge') : profileModeLabel(profile.output_mode)}
                 </span>
               </button>
             {/each}

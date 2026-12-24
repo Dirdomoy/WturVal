@@ -141,6 +141,9 @@ pub enum Action {
     SwitchLayer {
         index: usize,
     },
+    ToggleGlobalLayer {
+        index: usize,
+    },
     NextLayer,
     ToggleLockRotation,
     ToggleLockTranslation,
@@ -150,6 +153,12 @@ pub enum Action {
     OpenConfig,
     ToggleLcdMode { mode: LcdMode },
     CycleLcdMode,
+}
+
+impl Action {
+    pub const fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -172,6 +181,8 @@ pub struct LcdCellConfig {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub icon_bg: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inherit_global: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -186,10 +197,14 @@ pub struct LayerConfig {
 #[serde(default)]
 pub struct ProfileConfig {
     pub name: String,
-    /// Executable names (case-insensitive, e.g. `Plasticity.exe`). Empty = Desktop fallback.
+    /// Executable names (case-insensitive, e.g. `Plasticity.exe`). Empty = Global fallback.
     pub process_names: Vec<String>,
     pub output_mode: OutputMode,
     pub udp_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inherit_curve: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inherit_axes: bool,
     pub axis: AxisConfig,
     pub layers: Vec<LayerConfig>,
 }
@@ -240,6 +255,7 @@ fn cell(label: &str, accent: &str) -> LcdCellConfig {
         accent: Some(accent.to_string()),
         icon: None,
         icon_bg: false,
+        inherit_global: false,
     }
 }
 
@@ -316,11 +332,13 @@ fn bind_numpad_views(b: &mut HashMap<Button, ButtonBinding>, fit_key: &str, add_
 
 impl AppConfig {
     pub fn default_starter() -> Self {
-        let desktop = ProfileConfig {
-            name: "Desktop".to_string(),
+        let global = ProfileConfig {
+            name: "Global".to_string(),
             process_names: vec![],
             output_mode: OutputMode::Emulate2d,
             udp_port: None,
+            inherit_curve: false,
+            inherit_axes: false,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "2D / System".to_string(),
@@ -362,6 +380,8 @@ impl AppConfig {
             process_names: vec!["Plasticity.exe".to_string(), "Plasticity".to_string()],
             output_mode: OutputMode::Native3d,
             udp_port: Some(38415),
+            inherit_curve: true,
+            inherit_axes: true,
             axis: AxisConfig::default(),
             layers: vec![
                 LayerConfig {
@@ -381,7 +401,7 @@ impl AppConfig {
                         cell("Speed", "#ECCF68"),
                     ],
                     bindings: {
-                        let mut b = base_bindings();
+                        let mut b = HashMap::new();
                         b.insert(Button::Key1, key_act("E"));
                         b.insert(Button::Key2, key_act("B"));
                         b.insert(Button::Key3, key_act("Q"));
@@ -415,7 +435,7 @@ impl AppConfig {
                         cell("Layer", "#ECCF68"),
                     ],
                     bindings: {
-                        let mut b = base_bindings();
+                        let mut b = HashMap::new();
                         b.insert(Button::Key1, key_act("Numpad5"));
                         b.insert(Button::Key2, key_act("G"));
                         b.insert(Button::Key3, key_act("N"));
@@ -428,7 +448,6 @@ impl AppConfig {
                         b.insert(Button::Key10, short_act(Action::CycleSpeed));
                         b.insert(Button::Key11, short_act(Action::ToggleLed));
                         b.insert(Button::Key12, short_act(Action::NextLayer));
-                        bind_numpad_views(&mut b, "/", true);
                         b
                     },
                 },
@@ -440,6 +459,8 @@ impl AppConfig {
             process_names: vec!["Nomad.exe".to_string(), "Nomad Sculpt".to_string()],
             output_mode: OutputMode::Native3d,
             udp_port: Some(38416),
+            inherit_curve: true,
+            inherit_axes: true,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "Sculpt".to_string(),
@@ -458,7 +479,7 @@ impl AppConfig {
                     cell("Redo", "#FEBC90"),
                 ],
                 bindings: {
-                    let mut b = base_bindings();
+                    let mut b = HashMap::new();
                     b.insert(Button::Key8, key_act("W"));
                     b.insert(Button::Key11, combo_act(&["Ctrl", "Z"]));
                     b.insert(Button::Key12, combo_act(&["Ctrl", "Y"]));
@@ -473,6 +494,8 @@ impl AppConfig {
             process_names: vec!["blender.exe".to_string(), "Blender".to_string()],
             output_mode: OutputMode::Native3d,
             udp_port: None,
+            inherit_curve: true,
+            inherit_axes: true,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "Viewport".to_string(),
@@ -491,7 +514,7 @@ impl AppConfig {
                     cell("Render", "#932B35"),
                 ],
                 bindings: {
-                    let mut b = base_bindings();
+                    let mut b = HashMap::new();
                     b.insert(Button::Key1, key_act("Tab"));
                     b.insert(Button::Key2, combo_act(&["Shift", "Z"]));
                     b.insert(Button::Key3, combo_act(&["Alt", "Z"]));
@@ -519,6 +542,8 @@ impl AppConfig {
             ],
             output_mode: OutputMode::Native3d,
             udp_port: Some(38414),
+            inherit_curve: true,
+            inherit_axes: true,
             axis: AxisConfig::default(),
             layers: vec![LayerConfig {
                 name: "3D Editor".to_string(),
@@ -537,7 +562,7 @@ impl AppConfig {
                     cell("Speed", "#ECCF68"),
                 ],
                 bindings: {
-                    let mut b = base_bindings();
+                    let mut b = HashMap::new();
                     b.insert(Button::Key1, key_act("Q"));
                     b.insert(Button::Key2, key_act("W"));
                     b.insert(Button::Key3, key_act("E"));
@@ -562,7 +587,7 @@ impl AppConfig {
             screensaver: ScreensaverConfig::default(),
             long_press_ms: 450,
             udp_port: 38412,
-            profiles: vec![desktop, plasticity, nomad, blender, godot],
+            profiles: vec![global, plasticity, nomad, blender, godot],
         }
     }
 
@@ -571,7 +596,198 @@ impl AppConfig {
     }
 
     pub fn from_toml_str(s: &str) -> Result<Self> {
-        toml::from_str(s).context("failed to parse TOML config")
+        let mut cfg: Self = toml::from_str(s).context("failed to parse TOML config")?;
+        cfg.migrate_legacy_desktop();
+        Ok(cfg)
+    }
+
+    pub fn global_profile_index(&self) -> usize {
+        self.profiles
+            .iter()
+            .position(|p| p.process_names.is_empty())
+            .unwrap_or(0)
+    }
+
+    pub fn global_profile(&self) -> &ProfileConfig {
+        &self.profiles[self.global_profile_index()]
+    }
+
+    pub fn is_global_profile(&self, profile_idx: usize) -> bool {
+        profile_idx == self.global_profile_index()
+    }
+
+    pub fn resolve_axis_config(&self, profile_idx: usize) -> AxisConfig {
+        if self.profiles.is_empty() {
+            return AxisConfig::default();
+        }
+        let p_idx = profile_idx.min(self.profiles.len() - 1);
+        let p = &self.profiles[p_idx];
+        if self.is_global_profile(p_idx) {
+            return p.axis.clone();
+        }
+        let mut axis = p.axis.clone();
+        let g = &self.global_profile().axis;
+        if p.inherit_curve {
+            axis.deadzone = g.deadzone;
+            axis.curve = g.curve.clone();
+        }
+        if p.inherit_axes {
+            axis.global_speed = g.global_speed;
+            axis.sensitivity = g.sensitivity;
+            axis.invert = g.invert;
+            axis.dominant_axis = g.dominant_axis;
+            axis.lock_rotation = g.lock_rotation;
+            axis.lock_translation = g.lock_translation;
+        }
+        axis
+    }
+
+    pub fn resolve_binding(
+        &self,
+        profile_idx: usize,
+        layer_idx: usize,
+        global_overlay_layer: Option<usize>,
+        button: Button,
+    ) -> Option<ButtonBinding> {
+        if self.profiles.is_empty() {
+            return None;
+        }
+        let g_idx = self.global_profile_index();
+        let g_prof = &self.profiles[g_idx];
+        let g_l0 = g_prof.layers.first();
+
+        if let Some(g_l) = global_overlay_layer {
+            let target_idx = g_l.min(g_prof.layers.len().saturating_sub(1));
+            let target = g_prof.layers.get(target_idx);
+            if let Some(f_idx) = button.function_index() {
+                if target_idx > 0
+                    && target
+                        .and_then(|l| l.lcd_cells.get(f_idx))
+                        .is_some_and(|c| c.inherit_global)
+                {
+                    return g_l0.and_then(|l| l.bindings.get(&button).cloned());
+                }
+                return target.and_then(|l| l.bindings.get(&button).cloned());
+            }
+            return target
+                .and_then(|l| l.bindings.get(&button).cloned())
+                .or_else(|| g_l0.and_then(|l| l.bindings.get(&button).cloned()));
+        }
+
+        let p_idx = profile_idx.min(self.profiles.len() - 1);
+        let profile = &self.profiles[p_idx];
+        let l_idx = layer_idx.min(profile.layers.len().saturating_sub(1));
+        let layer = profile.layers.get(l_idx);
+
+        if let Some(f_idx) = button.function_index() {
+            if (!self.is_global_profile(p_idx) || l_idx > 0)
+                && layer
+                    .and_then(|l| l.lcd_cells.get(f_idx))
+                    .is_some_and(|c| c.inherit_global)
+            {
+                return g_l0.and_then(|l| l.bindings.get(&button).cloned());
+            }
+            return layer.and_then(|l| l.bindings.get(&button).cloned());
+        }
+
+        if let Some(b) = layer.and_then(|l| l.bindings.get(&button)) {
+            return Some(b.clone());
+        }
+        if l_idx > 0 {
+            if let Some(b) = profile.layers.first().and_then(|l| l.bindings.get(&button)) {
+                return Some(b.clone());
+            }
+        }
+        if !self.is_global_profile(p_idx) {
+            if let Some(b) = g_l0.and_then(|l| l.bindings.get(&button)) {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+
+    pub fn resolve_lcd_cells(
+        &self,
+        profile_idx: usize,
+        layer_idx: usize,
+        global_overlay_layer: Option<usize>,
+    ) -> [LcdCellConfig; 12] {
+        if self.profiles.is_empty() {
+            return std::array::from_fn(|_| LcdCellConfig::default());
+        }
+        let g_idx = self.global_profile_index();
+        let (eff_p_idx, eff_l_idx) = if let Some(g_l) = global_overlay_layer {
+            let g_prof = &self.profiles[g_idx];
+            (g_idx, g_l.min(g_prof.layers.len().saturating_sub(1)))
+        } else {
+            let p_idx = profile_idx.min(self.profiles.len() - 1);
+            let p = &self.profiles[p_idx];
+            (p_idx, layer_idx.min(p.layers.len().saturating_sub(1)))
+        };
+
+        let on_global_l0 = self.is_global_profile(eff_p_idx) && eff_l_idx == 0;
+        let active_layer = self.profiles[eff_p_idx].layers.get(eff_l_idx);
+        let g_l0 = self.profiles[g_idx].layers.first();
+
+        std::array::from_fn(|i| {
+            let cell = active_layer.and_then(|l| l.lcd_cells.get(i));
+            if !on_global_l0 && cell.is_some_and(|c| c.inherit_global) {
+                g_l0.and_then(|l| l.lcd_cells.get(i)).cloned().unwrap_or_default()
+            } else {
+                cell.cloned().unwrap_or_default()
+            }
+        })
+    }
+
+    /// One-time idempotent migration from legacy `"Desktop"` fallback profile to `"Global"`.
+    pub fn migrate_legacy_desktop(&mut self) -> bool {
+        if self.profiles.is_empty() {
+            return false;
+        }
+        let g_idx = self.global_profile_index();
+        if !self.profiles[g_idx].process_names.is_empty()
+            || !self.profiles[g_idx].name.eq_ignore_ascii_case("desktop")
+        {
+            return false;
+        }
+        self.profiles[g_idx].name = "Global".to_string();
+        let g_l0_bindings = self.profiles[g_idx]
+            .layers
+            .first()
+            .map(|l| l.bindings.clone())
+            .unwrap_or_default();
+        let g_axis = self.profiles[g_idx].axis.clone();
+
+        for (idx, p) in self.profiles.iter_mut().enumerate() {
+            if idx == g_idx {
+                continue;
+            }
+            for layer in &mut p.layers {
+                layer.bindings.retain(|btn, bind| {
+                    if btn.is_function_key() {
+                        return true;
+                    }
+                    g_l0_bindings.get(btn) != Some(bind)
+                });
+            }
+            if !p.inherit_curve
+                && (p.axis.deadzone - g_axis.deadzone).abs() < 1e-5
+                && p.axis.curve == g_axis.curve
+            {
+                p.inherit_curve = true;
+            }
+            if !p.inherit_axes
+                && p.axis.sensitivity == g_axis.sensitivity
+                && p.axis.invert == g_axis.invert
+                && (p.axis.global_speed - g_axis.global_speed).abs() < 1e-5
+                && p.axis.dominant_axis == g_axis.dominant_axis
+                && p.axis.lock_rotation == g_axis.lock_rotation
+                && p.axis.lock_translation == g_axis.lock_translation
+            {
+                p.inherit_axes = true;
+            }
+        }
+        true
     }
 
     pub fn load_or_create(path: &Path) -> Result<Self> {
@@ -632,8 +848,178 @@ mod tests {
         let g_prof = parsed.match_profile(Some("Godot_v4.3-stable_win64.exe"));
         assert_eq!(g_prof.name, "Godot");
         assert_eq!(g_prof.effective_udp_port(parsed.udp_port), 38414);
-        assert_eq!(parsed.match_profile(Some("notepad.exe")).name, "Desktop");
-        assert_eq!(parsed.match_profile(None).name, "Desktop");
+        assert_eq!(parsed.match_profile(Some("notepad.exe")).name, "Global");
+        assert_eq!(parsed.match_profile(None).name, "Global");
+    }
+
+    #[test]
+    fn test_legacy_desktop_migration_is_idempotent_and_preserves_overrides() {
+        let legacy_toml = r#"
+[[profiles]]
+name = "Desktop"
+process_names = []
+output_mode = "emulate2d"
+
+[profiles.axis]
+deadzone = 0.04
+global_speed = 1.0
+
+[profiles.axis.curve]
+type = "exponential"
+power = 1.5
+
+[[profiles.layers]]
+name = "2D / System"
+
+[profiles.layers.bindings.esc.short]
+type = "key"
+key = "Esc"
+
+[profiles.layers.bindings.fit.short]
+type = "key"
+key = "Space"
+
+[profiles.layers.bindings.key1.short]
+type = "combo"
+keys = ["Ctrl", "C"]
+
+[[profiles]]
+name = "Plasticity"
+process_names = ["Plasticity.exe"]
+output_mode = "native3d"
+
+[profiles.axis]
+deadzone = 0.04
+global_speed = 1.4
+
+[profiles.axis.curve]
+type = "exponential"
+power = 1.5
+
+[[profiles.layers]]
+name = "Modeling"
+
+[profiles.layers.bindings.esc.short]
+type = "key"
+key = "Esc"
+
+[profiles.layers.bindings.fit.short]
+type = "key"
+key = "/"
+
+[profiles.layers.bindings.key1.short]
+type = "key"
+key = "E"
+"#;
+        let parsed = AppConfig::from_toml_str(legacy_toml).unwrap();
+        assert_eq!(parsed.profiles[0].name, "Global");
+        let plast = &parsed.profiles[1];
+        assert!(plast.inherit_curve);
+        assert!(!plast.inherit_axes, "different global_speed must not inherit_axes");
+        assert!(!plast.layers[0].bindings.contains_key(&Button::Esc));
+        assert_eq!(
+            plast.layers[0].bindings.get(&Button::Fit).and_then(|b| b.short.as_ref()),
+            Some(&Action::Key { key: "/".to_string() })
+        );
+        assert_eq!(
+            plast.layers[0].bindings.get(&Button::Key1).and_then(|b| b.short.as_ref()),
+            Some(&Action::Key { key: "E".to_string() })
+        );
+
+        let toml2 = parsed.to_toml_string().unwrap();
+        let parsed2 = AppConfig::from_toml_str(&toml2).unwrap();
+        assert_eq!(parsed2, parsed);
+    }
+
+    #[test]
+    fn test_resolve_binding_cells_axis_and_overlay() {
+        let mut cfg = AppConfig::default_starter();
+        // Add Layer 2 to Global
+        cfg.profiles[0].layers.push(LayerConfig {
+            name: "OBS / Media".to_string(),
+            lcd_cells: vec![cell("Scene 1", "#ECCF68"); 12],
+            bindings: {
+                let mut b = HashMap::new();
+                b.insert(Button::Key1, key_act("F13"));
+                b
+            },
+        });
+        // Plasticity Key11 inherits from Global
+        cfg.profiles[1].layers[0].lcd_cells[10].inherit_global = true;
+        // Plasticity Layer 0 disables Tab locally
+        cfg.profiles[1].layers[0].bindings.insert(
+            Button::Tab,
+            ButtonBinding {
+                short: Some(Action::None),
+                long: None,
+            },
+        );
+        // Plasticity inherits curve from Global, customizes axes speed
+        cfg.profiles[0].axis.deadzone = 0.09;
+        cfg.profiles[1].inherit_curve = true;
+        cfg.profiles[1].inherit_axes = false;
+        cfg.profiles[1].axis.global_speed = 1.75;
+
+        // 19 base keys inherit Global -> Layer 0 -> Layer 1
+        assert_eq!(
+            cfg.resolve_binding(1, 1, None, Button::Esc).and_then(|b| b.short),
+            Some(Action::Key { key: "Esc".to_string() })
+        );
+        assert_eq!(
+            cfg.resolve_binding(1, 1, None, Button::Fit).and_then(|b| b.short),
+            Some(Action::Key { key: "/".to_string() })
+        );
+        // Explicit local disable stops inheritance
+        assert_eq!(
+            cfg.resolve_binding(1, 0, None, Button::Tab).and_then(|b| b.short),
+            Some(Action::None)
+        );
+        // Key1..12: Key1 is local ("E"), Key11 inherits Global ("LED" / ToggleLed)
+        assert_eq!(
+            cfg.resolve_binding(1, 0, None, Button::Key1).and_then(|b| b.short),
+            Some(Action::Key { key: "E".to_string() })
+        );
+        assert_eq!(
+            cfg.resolve_binding(1, 0, None, Button::Key11).and_then(|b| b.short),
+            Some(Action::ToggleLed)
+        );
+        let cells = cfg.resolve_lcd_cells(1, 0, None);
+        assert_eq!(cells[10].label, "LED");
+
+        // Global overlay layer (Global Layer 2)
+        assert_eq!(
+            cfg.resolve_binding(1, 0, Some(1), Button::Key1).and_then(|b| b.short),
+            Some(Action::Key { key: "F13".to_string() })
+        );
+        assert_eq!(
+            cfg.resolve_binding(1, 0, Some(1), Button::Esc).and_then(|b| b.short),
+            Some(Action::Key { key: "Esc".to_string() })
+        );
+        let ov_cells = cfg.resolve_lcd_cells(1, 0, Some(1));
+        assert_eq!(ov_cells[0].label, "Scene 1");
+
+        // Split 6DoF inheritance
+        let eff_axis = cfg.resolve_axis_config(1);
+        assert!((eff_axis.deadzone - 0.09).abs() < 1e-6);
+        assert!((eff_axis.global_speed - 1.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_toggle_global_layer_toml_roundtrip() {
+        let mut cfg = AppConfig::default_starter();
+        cfg.profiles[0].layers[0].bindings.insert(
+            Button::V3,
+            ButtonBinding {
+                short: Some(Action::ToggleGlobalLayer { index: 1 }),
+                long: None,
+            },
+        );
+        let toml_text = cfg.to_toml_string().unwrap();
+        let parsed = AppConfig::from_toml_str(&toml_text).unwrap();
+        assert_eq!(
+            parsed.profiles[0].layers[0].bindings.get(&Button::V3),
+            cfg.profiles[0].layers[0].bindings.get(&Button::V3)
+        );
     }
 
     #[test]

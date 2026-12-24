@@ -211,6 +211,7 @@ pub struct DaemonStatusSnapshot {
     pub profile_name: String,
     pub layer_name: String,
     pub layer_index: usize,
+    pub global_overlay_layer: Option<usize>,
     pub lcd_mode: LcdMode,
     pub lock_rotation: bool,
     pub lock_translation: bool,

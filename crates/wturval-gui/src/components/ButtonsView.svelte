@@ -65,6 +65,11 @@
   const profile = $derived(store.activeProfile);
   const cfg = $derived(store.config);
   const selectedMeta = $derived(store.selectedButton);
+  const onGlobalL0 = $derived(store.isGlobalProfile && store.layerIdx === 0);
+  const resolvedCells = $derived(Array.from({ length: 12 }, (_, i) => store.resolveLcdCell(i).cell));
+  const effectiveAxis = $derived(profile ? store.resolveAxisConfig(profile) : null);
+  const selectedBinding = $derived(selectedMeta ? store.resolveBinding(selectedMeta.id) : null);
+  const selectedOrigin = $derived(selectedMeta ? store.getButtonOrigin(selectedMeta.id) : 'none');
   const lockLedOn = $derived(
     Boolean(
       store.daemon?.lock_rotation ||
@@ -72,12 +77,11 @@
         store.daemon?.dominant_axis,
     ),
   );
-  const activeCell = $derived(
-    layer && selectedMeta && selectedMeta.function_index !== null
-      ? layer.lcd_cells[selectedMeta.function_index] ?? null
-      : null,
-  );
   const activeCellIdx = $derived(selectedMeta?.function_index ?? null);
+  const activeRawCell = $derived(
+    layer && activeCellIdx !== null ? layer.lcd_cells[activeCellIdx] ?? null : null,
+  );
+  const activeCell = $derived(activeCellIdx !== null ? resolvedCells[activeCellIdx] ?? null : null);
 
   // Live spring-physics helm & needle driven directly via GPU CSS transforms (zero Svelte rerenders)
   let stageEl = $state<HTMLDivElement | null>(null);
@@ -265,7 +269,7 @@
   }
 
   function keyLabelFor(idx: number): string {
-    const raw = layer?.lcd_cells[idx]?.label?.trim();
+    const raw = resolvedCells[idx]?.label?.trim();
     return raw && raw.length > 0 ? raw : String(idx + 1);
   }
 
@@ -298,6 +302,12 @@
         return t('actionNextLayer');
       case 'switch_layer':
         return t('actionSwitchLayerN', { n: action.index + 1 });
+      case 'toggle_global_layer': {
+        const gName =
+          store.globalProfile?.layers[action.index]?.name ??
+          t('actionSwitchLayerN', { n: action.index + 1 });
+        return t('actionGlobalLayer', { name: gName });
+      }
       case 'toggle_lock_rotation':
         return t('actionLockRot');
       case 'toggle_lock_translation':
@@ -317,19 +327,77 @@
     }
   }
 
+  function detachFunctionCellIfInherited(idx: number): void {
+    if (!layer || !layer.lcd_cells[idx] || !layer.lcd_cells[idx].inherit_global) return;
+    const gCell = store.globalProfile?.layers[0]?.lcd_cells[idx];
+    if (gCell) {
+      layer.lcd_cells[idx] = {
+        label: gCell.label,
+        accent: gCell.accent,
+        icon: gCell.icon ?? null,
+        icon_bg: Boolean(gCell.icon_bg),
+        inherit_global: false,
+      };
+    } else {
+      layer.lcd_cells[idx].inherit_global = false;
+    }
+    const gBind = store.globalProfile?.layers[0]?.bindings[`key${idx + 1}`];
+    if (gBind && !layer.bindings[`key${idx + 1}`]) {
+      layer.bindings[`key${idx + 1}`] = structuredClone($state.snapshot(gBind));
+    }
+  }
+
+  function toggleCellInheritGlobal(idx: number, next: boolean): void {
+    if (!layer || !layer.lcd_cells[idx] || onGlobalL0) return;
+    if (next) {
+      delete layer.bindings[`key${idx + 1}`];
+      layer.lcd_cells[idx].inherit_global = true;
+    } else {
+      detachFunctionCellIfInherited(idx);
+    }
+    store.schedulePreview(40);
+  }
+
   function updateBinding(slot: 'short' | 'long', action: Action | null): void {
     if (!layer || !selectedMeta) return;
-    const prev = layer.bindings[selectedMeta.id] ?? { short: null, long: null };
-    const next = { ...prev, [slot]: action };
-    if (!next.short && !next.long) {
-      delete layer.bindings[selectedMeta.id];
+    const id = selectedMeta.id;
+    const fIdx = selectedMeta.function_index;
+    if (!onGlobalL0 && fIdx !== null && layer.lcd_cells[fIdx]?.inherit_global) {
+      detachFunctionCellIfInherited(fIdx);
+    }
+    const base = store.resolveBinding(id) ?? { short: null, long: null };
+    const next = {
+      short: slot === 'short' ? action : base.short ?? null,
+      long: slot === 'long' ? action : base.long ?? null,
+    };
+    const hasShort = store.isActionActive(next.short);
+    const hasLong = store.isActionActive(next.long);
+    if (!hasShort && !hasLong) {
+      if (onGlobalL0 || fIdx !== null) {
+        delete layer.bindings[id];
+      } else {
+        const hasParent =
+          (store.layerIdx > 0 && Boolean(profile?.layers[0]?.bindings[id])) ||
+          (!store.isGlobalProfile && Boolean(store.globalProfile?.layers[0]?.bindings[id]));
+        if (hasParent) {
+          layer.bindings[id] = { short: { type: 'none' }, long: null };
+        } else {
+          delete layer.bindings[id];
+        }
+      }
     } else {
-      layer.bindings[selectedMeta.id] = next;
+      layer.bindings[id] = {
+        short: hasShort ? next.short : null,
+        long: hasLong ? next.long : null,
+      };
     }
   }
 
   function updateCell(idx: number, patch: { label?: string; accent?: string; icon?: string | null; icon_bg?: boolean }): void {
     if (!layer || !layer.lcd_cells[idx]) return;
+    if (!onGlobalL0 && layer.lcd_cells[idx].inherit_global) {
+      detachFunctionCellIfInherited(idx);
+    }
     if (patch.label !== undefined) layer.lcd_cells[idx].label = patch.label;
     if (patch.accent !== undefined) layer.lcd_cells[idx].accent = patch.accent;
     if (patch.icon !== undefined) layer.lcd_cells[idx].icon = patch.icon;
@@ -354,12 +422,22 @@
   {@const short = isShortKey(label, span2)}
   {@const rectSingle = !span2 && !short}
   {@const selected = selectedMeta?.id === id}
+  {@const origin = onGlobalL0 ? 'none' : store.getButtonOrigin(id)}
   <div class={['key-wrap', { 'is-short': short, 'is-rect-single': rectSingle, 'span-2': span2 }]}>
     <div class="key-socket">
       <button
         type="button"
         data-key-id={id}
-        class={['keycap', cls ?? '', { selected }]}
+        class={[
+          'keycap',
+          cls ?? '',
+          {
+            selected,
+            'is-inherited': origin === 'global' || origin === 'layer0',
+            'is-local-override': origin === 'local',
+            'is-local-disabled': origin === 'disabled',
+          },
+        ]}
         aria-label={`Кнопка ${label}`}
         onclick={() => (store.selectedButtonId = id)}
       >
@@ -392,14 +470,14 @@
         <div class="deck-canvas" style:--ds={deckScale.toFixed(4)}>
           {#if cfg.lcd.theme === 'admiralty'}
             <LcdSeaPreview
-              cells={layer.lcd_cells}
+              cells={resolvedCells}
               profileName={profile.name}
               layerName={layer.name}
               layerIndex={store.layerIdx}
               layerCount={profile.layers.length}
               waveFps={Math.min(5, cfg.lcd.wave_fps ?? 5)}
               cellNumPx={cfg.lcd.cell_num_px ?? 13}
-              speedLabel={`${profile.axis.global_speed.toFixed(1)}×`}
+              speedLabel={`${(effectiveAxis?.global_speed ?? profile.axis.global_speed).toFixed(1)}×`}
               selectedKeyId={selectedMeta?.id ?? null}
               paused={!store.guiActive}
               getSteerAngle={() => wheelAngleVal}
@@ -422,12 +500,12 @@
 
           <!-- Function keys 1..6 and 7..12 -->
           <div class="lcd-keys-row">
-            {#each layer.lcd_cells.slice(0, 6) as cell, i}
+            {#each resolvedCells.slice(0, 6) as cell, i}
               {@render keyButton(`key${i + 1}`, String(i + 1).padStart(2, '0'), keyLabelFor(i), undefined, '', cell.accent ?? '#ECCF68', false)}
             {/each}
           </div>
           <div class="lcd-keys-row">
-            {#each layer.lcd_cells.slice(6, 12) as cell, i}
+            {#each resolvedCells.slice(6, 12) as cell, i}
               {@render keyButton(`key${i + 7}`, String(i + 7).padStart(2, '0'), keyLabelFor(i + 6), undefined, '', cell.accent ?? '#ECCF68', false)}
             {/each}
           </div>
@@ -568,7 +646,16 @@
             {t('ledLabel')} {store.daemon?.led_on ? t('on') : t('off')}
           </span>
         </div>
-        <span>{t('buttonsHint')}</span>
+        <div class="flex flex-wrap items-center gap-3">
+          {#if !onGlobalL0}
+            <span class="inline-flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-[#4ea89b]"></span>{t('legendGlobal')}</span>
+              <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-[#eccf68]"></span>{t('legendLocal')}</span>
+              <span class="inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-[#932b35]"></span>{t('legendDisabled')}</span>
+            </span>
+          {/if}
+          <span>{t('buttonsHint')}</span>
+        </div>
       </div>
     {/if}
   </section>
@@ -605,17 +692,88 @@
       </div>
 
       <div class="text-[12px] space-y-2">
+        {#if !onGlobalL0 && profile}
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            {#if selectedOrigin === 'global'}
+              <span class="badge badge-ok">{t('originGlobal')}</span>
+            {:else if selectedOrigin === 'layer0'}
+              <span class="badge badge-ok">{t('originLayer0')}</span>
+            {:else if selectedOrigin === 'local'}
+              <span class="badge badge-accent">{t('originLocal', { name: profile.name })}</span>
+            {:else if selectedOrigin === 'disabled'}
+              <span class="badge badge-danger">{t('originDisabled', { name: profile.name })}</span>
+            {:else}
+              <span class="badge badge-muted">{t('actionNone')}</span>
+            {/if}
+
+            <div class="flex items-center gap-1.5">
+              {#if activeCellIdx === null}
+                {#if selectedOrigin === 'global' || selectedOrigin === 'layer0'}
+                  <button
+                    type="button"
+                    class="btn-ghost py-0.5 px-2 text-[11px] text-[#ffb299]"
+                    onclick={() => store.disableButtonLocally(selectedMeta.id)}
+                  >
+                    {t('disableLocally')}
+                  </button>
+                {:else if selectedOrigin === 'local'}
+                  <button
+                    type="button"
+                    class="btn-secondary py-0.5 px-2 text-[11px]"
+                    onclick={() => store.resetButtonToGlobal(selectedMeta.id)}
+                  >
+                    {t('resetToGlobal')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost py-0.5 px-2 text-[11px] text-[#9be4d9]"
+                    onclick={() => store.promoteButtonToGlobal(selectedMeta.id)}
+                  >
+                    {t('applyToGlobal')}
+                  </button>
+                {:else if selectedOrigin === 'disabled'}
+                  <button
+                    type="button"
+                    class="btn-secondary py-0.5 px-2 text-[11px]"
+                    onclick={() => store.resetButtonToGlobal(selectedMeta.id)}
+                  >
+                    {t('resetToGlobal')}
+                  </button>
+                {/if}
+              {:else if activeRawCell && !activeRawCell.inherit_global && selectedOrigin === 'local'}
+                <button
+                  type="button"
+                  class="btn-ghost py-0.5 px-2 text-[11px] text-[#9be4d9]"
+                  onclick={() => store.promoteButtonToGlobal(selectedMeta.id)}
+                >
+                  {t('applyToGlobal')}
+                </button>
+              {/if}
+            </div>
+          </div>
+          {#if activeCellIdx !== null && activeRawCell}
+            <label class="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={Boolean(activeRawCell.inherit_global)}
+                onchange={(e) => toggleCellInheritGlobal(activeCellIdx, (e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span>{t('inheritCellFromGlobal')}</span>
+            </label>
+          {/if}
+        {/if}
+
         <div class="grid grid-cols-2 gap-2">
           <div>
             <div class="text-[rgba(254,188,144,0.8)] mb-0.5">{t('shortLabel')}</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#eccf68] truncate">
-              {formatActionSummary(layer.bindings[selectedMeta.id]?.short)}
+              {formatActionSummary(selectedBinding?.short)}
             </div>
           </div>
           <div>
             <div class="text-[rgba(254,188,144,0.8)] mb-0.5">{t('longLabel')}</div>
             <div class="mono text-[11px] px-2 py-1 rounded bg-[#0c0704] border border-[rgba(130,88,62,0.45)] text-[#ccb598] truncate">
-              {formatActionSummary(layer.bindings[selectedMeta.id]?.long)}
+              {formatActionSummary(selectedBinding?.long)}
             </div>
           </div>
         </div>
@@ -683,8 +841,9 @@
 
       <ActionEditor
         label={t('shortPress')}
-        action={layer.bindings[selectedMeta.id]?.short ?? null}
+        action={selectedBinding?.short ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
+        globalLayers={store.globalProfile?.layers ?? []}
         onchange={(next) => updateBinding('short', next)}
       />
 
@@ -692,8 +851,9 @@
         label={selectedMeta.long_press_label
           ? t('longPressWithLabel', { label: selectedMeta.long_press_label })
           : t('longPress')}
-        action={layer.bindings[selectedMeta.id]?.long ?? null}
+        action={selectedBinding?.long ?? null}
         layerCount={store.activeProfile?.layers.length ?? 1}
+        globalLayers={store.globalProfile?.layers ?? []}
         onchange={(next) => updateBinding('long', next)}
       />
     {/if}

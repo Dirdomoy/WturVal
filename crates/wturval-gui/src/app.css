@@ -782,6 +782,38 @@
   box-shadow: 0 0 10px rgba(78, 168, 155, 0.55), inset 0 1px 0 rgba(185, 243, 234, 0.32);
 }
 
+.keycap.is-inherited::after,
+.keycap.is-local-override::after,
+.keycap.is-local-disabled::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.keycap.is-inherited::after {
+  background: #4ea89b;
+  opacity: 0.72;
+}
+
+.keycap.is-local-override::after {
+  background: #eccf68;
+  box-shadow: 0 0 4px rgba(236, 207, 104, 0.65);
+}
+
+.keycap.is-local-disabled::after {
+  background: #932b35;
+}
+
+.keycap.is-local-disabled .key-dish {
+  opacity: 0.5;
+}
+
 .keycap:focus:not(:focus-visible) {
   outline: none;
 }

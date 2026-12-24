@@ -314,6 +314,29 @@ const RU = {
   diagPressedActive: '{n} активных',
   diagPressedEmpty: 'Нажмите любую кнопку на SpaceMouse для проверки.',
   diagConfigPath: 'Конфиг:',
+
+  // Global inheritance & overlay layers
+  globalBadge: 'GLOBAL',
+  globalProfileDesc: 'Базовый профиль: работает на рабочем столе и раздаёт общие настройки всем приложениям.',
+  originGlobal: 'Из Global',
+  originLayer0: 'Из слоя 1',
+  originLocal: 'Свой для {name}',
+  originDisabled: 'Отключено в {name}',
+  resetToGlobal: 'Сбросить к Global',
+  applyToGlobal: 'В Global',
+  disableLocally: 'Отключить здесь',
+  inheritCellFromGlobal: 'Наследовать из Global',
+  legendGlobal: 'Global',
+  legendLocal: 'Свой',
+  legendDisabled: 'Откл.',
+  toastPromotedToGlobal: 'Настройка перенесена в Global',
+  actTypeToggleGlobalLayer: 'Слой Global (оверлей)',
+  actionGlobalLayer: 'Global: {name}',
+  globalLayerSelectLabel: 'Слой в Global',
+  globalLayerOnlyOneHint: 'Добавьте 2-й слой в профиле Global, чтобы использовать как оверлей.',
+  inheritCurveToggle: 'Кривая и мёртвая зона из Global',
+  inheritAxesToggle: 'Скорость и оси из Global',
+  axesUsingGlobalBadge: 'Из Global',
 } as const;
 
 export type MessageKey = keyof typeof RU;
@@ -630,6 +653,29 @@ const EN: Record<MessageKey, string> = {
   diagPressedActive: '{n} active',
   diagPressedEmpty: 'Press any button on SpaceMouse to test.',
   diagConfigPath: 'Config:',
+
+  // Global inheritance & overlay layers
+  globalBadge: 'GLOBAL',
+  globalProfileDesc: 'Base profile: active on the desktop and inherited by all application profiles.',
+  originGlobal: 'From Global',
+  originLayer0: 'From Layer 1',
+  originLocal: 'Custom for {name}',
+  originDisabled: 'Disabled in {name}',
+  resetToGlobal: 'Reset to Global',
+  applyToGlobal: 'Apply to Global',
+  disableLocally: 'Disable here',
+  inheritCellFromGlobal: 'Inherit from Global',
+  legendGlobal: 'Global',
+  legendLocal: 'Custom',
+  legendDisabled: 'Off',
+  toastPromotedToGlobal: 'Binding applied to Global',
+  actTypeToggleGlobalLayer: 'Global Layer (Overlay)',
+  actionGlobalLayer: 'Global: {name}',
+  globalLayerSelectLabel: 'Global Layer',
+  globalLayerOnlyOneHint: 'Add a 2nd layer in the Global profile to use as an overlay.',
+  inheritCurveToggle: 'Curve & deadzone from Global',
+  inheritAxesToggle: 'Speed & axes from Global',
+  axesUsingGlobalBadge: 'From Global',
 };
 
 const STORAGE_KEY = 'wturval_lang';

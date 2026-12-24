@@ -22,7 +22,7 @@ use wturval_core::device::{Button, SPACEMOUSE_ENTERPRISE};
 use wturval_core::hid::{HidController, HidEvent};
 use wturval_core::lcd::{encode_frame_packets, image_to_bgr565_stretched, LcdDevice};
 use wturval_core::lcd_render::{
-    cells_from_layer, hud_status_from_profile, render_grid_with_cfg_at, render_now_playing,
+    cells_from_slice, hud_status_from_profile, render_grid_with_cfg_at, render_now_playing,
     render_text_widget, CellView, HudStatus, MediaPlaybackState, NowPlayingView, WidgetLine,
 };
 use wturval_core::pipeline::{AxisPipeline, AxisValues};
@@ -503,6 +503,7 @@ struct DaemonState {
     active_process: Option<String>,
     profile_idx: usize,
     layer_idx: usize,
+    global_overlay_layer: Option<usize>,
     lcd_mode: LcdMode,
     lock_rotation: bool,
     lock_translation: bool,
@@ -535,6 +536,7 @@ impl DaemonState {
             active_process: None,
             profile_idx: 0,
             layer_idx: 0,
+            global_overlay_layer: None,
             lcd_mode: LcdMode::Keys,
             lock_rotation: false,
             lock_translation: false,
@@ -590,8 +592,7 @@ impl DaemonState {
     }
 
     fn effective_axis_cfg(&self) -> wturval_core::pipeline::AxisConfig {
-        let (profile, _) = self.profile_mut_and_layer();
-        let mut axis = profile.axis.clone();
+        let mut axis = self.cfg.resolve_axis_config(self.profile_idx);
         axis.lock_rotation |= self.lock_rotation;
         axis.lock_translation |= self.lock_translation;
         axis.dominant_axis |= self.dominant_axis;
@@ -609,7 +610,16 @@ impl DaemonState {
             .unwrap_or(0);
         if new_idx != self.profile_idx {
             self.profile_idx = new_idx;
-            self.layer_idx = 0;
+            if self.cfg.is_global_profile(new_idx) {
+                if let Some(ov) = self.global_overlay_layer.take() {
+                    let len = self.cfg.profiles[new_idx].layers.len().max(1);
+                    self.layer_idx = ov.min(len - 1);
+                } else {
+                    self.layer_idx = 0;
+                }
+            } else {
+                self.layer_idx = 0;
+            }
             return true;
         }
         false
@@ -646,14 +656,41 @@ impl DaemonState {
                 soft_brightness: self.soft_brightness,
             },
             DisplayOverride::None => {
-                let (profile, layer) = self.profile_mut_and_layer();
-                let mut status = hud_status_from_profile(profile, self.layer_idx, self.led_on);
+                let (profile, _) = self.profile_mut_and_layer();
+                let mut status = if let Some(g_l) = self.global_overlay_layer {
+                    let g_prof = self.cfg.global_profile();
+                    let g_count = g_prof.layers.len().max(1);
+                    let g_idx = g_l.min(g_count - 1);
+                    let g_name = g_prof
+                        .layers
+                        .get(g_idx)
+                        .map(|l| l.name.as_str())
+                        .unwrap_or("Layer");
+                    HudStatus {
+                        profile_name: profile.name.clone(),
+                        layer_name: format!("Global: {g_name}"),
+                        layer_index: g_idx,
+                        layer_count: g_count,
+                        lock_rotation: false,
+                        lock_translation: false,
+                        dominant_axis: false,
+                        speed_label: String::new(),
+                        led_on: self.led_on,
+                    }
+                } else {
+                    hud_status_from_profile(profile, self.layer_idx, self.led_on)
+                };
                 let eff = self.effective_axis_cfg();
                 status.lock_rotation = eff.lock_rotation;
                 status.lock_translation = eff.lock_translation;
                 status.dominant_axis = eff.dominant_axis;
                 status.speed_label = format!("{:.1}x", eff.global_speed);
-                let cells = Box::new(cells_from_layer(layer));
+                let resolved = self.cfg.resolve_lcd_cells(
+                    self.profile_idx,
+                    self.layer_idx,
+                    self.global_overlay_layer,
+                );
+                let cells = Box::new(cells_from_slice(&resolved));
                 LcdJobKind::RenderGrid {
                     status,
                     cells,
@@ -685,8 +722,21 @@ fn sync_snapshot(
         g.lcd_connected = lcd_connected;
         g.active_process = state.active_process.clone();
         g.profile_name = profile.name.clone();
-        g.layer_name = layer.name.clone();
-        g.layer_index = state.layer_idx;
+        if let Some(g_l) = state.global_overlay_layer {
+            let g_prof = state.cfg.global_profile();
+            let g_idx = g_l.min(g_prof.layers.len().saturating_sub(1));
+            let g_name = g_prof
+                .layers
+                .get(g_idx)
+                .map(|l| l.name.as_str())
+                .unwrap_or("Layer");
+            g.layer_name = format!("Global: {g_name}");
+            g.layer_index = g_idx;
+        } else {
+            g.layer_name = layer.name.clone();
+            g.layer_index = state.layer_idx;
+        }
+        g.global_overlay_layer = state.global_overlay_layer;
         g.lcd_mode = state.lcd_mode;
         g.lock_rotation = eff.lock_rotation;
         g.lock_translation = eff.lock_translation;
@@ -803,6 +853,7 @@ fn action_allowed_while_gui_focused(action: &Action) -> bool {
             | Action::CycleSpeed
             | Action::NextLayer
             | Action::SwitchLayer { .. }
+            | Action::ToggleGlobalLayer { .. }
             | Action::ToggleLcdMode { .. }
             | Action::CycleLcdMode
     )
@@ -820,16 +871,37 @@ fn handle_action(
     match action {
         Action::None => {}
         Action::NextLayer => {
-            let len = state.profile_mut_and_layer().0.layers.len().max(1);
-            state.layer_idx = (state.layer_idx + 1) % len;
+            if state.global_overlay_layer.take().is_none() {
+                let len = state.profile_mut_and_layer().0.layers.len().max(1);
+                state.layer_idx = (state.layer_idx + 1) % len;
+            }
             state.lcd_mode = LcdMode::Keys;
             now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
             apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
         }
         Action::SwitchLayer { index } => {
+            state.global_overlay_layer = None;
             let len = state.profile_mut_and_layer().0.layers.len().max(1);
             state.layer_idx = (*index).min(len - 1);
+            state.lcd_mode = LcdMode::Keys;
+            now_playing.set_active(false);
+            state.display_override = DisplayOverride::None;
+            apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+        }
+        Action::ToggleGlobalLayer { index } => {
+            let g_len = state.cfg.global_profile().layers.len().max(1);
+            let target = (*index).min(g_len - 1);
+            if state.cfg.is_global_profile(state.profile_idx) {
+                state.global_overlay_layer = None;
+                state.layer_idx = if state.layer_idx == target { 0 } else { target };
+            } else {
+                state.global_overlay_layer = if state.global_overlay_layer == Some(target) {
+                    None
+                } else {
+                    Some(target)
+                };
+            }
             state.lcd_mode = LcdMode::Keys;
             now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
@@ -1071,6 +1143,11 @@ fn run_daemon_loop(
                             let proc_copy = state.active_process.clone();
                             state.switch_profile_for_process(proc_copy.as_deref());
                         }
+                        if let Some(g_l) = state.global_overlay_layer {
+                            if g_l >= state.cfg.global_profile().layers.len() {
+                                state.global_overlay_layer = None;
+                            }
+                        }
                         if media_player.is_none() {
                             apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                         }
@@ -1084,8 +1161,10 @@ fn run_daemon_loop(
                 }
                 IpcCommand::NextLayer => {
                     media_player = None;
-                    let len = state.profile_mut_and_layer().0.layers.len().max(1);
-                    state.layer_idx = (state.layer_idx + 1) % len;
+                    if state.global_overlay_layer.take().is_none() {
+                        let len = state.profile_mut_and_layer().0.layers.len().max(1);
+                        state.layer_idx = (state.layer_idx + 1) % len;
+                    }
                     state.lcd_mode = LcdMode::Keys;
                     now_playing.set_active(false);
                     state.display_override = DisplayOverride::None;
@@ -1297,30 +1376,41 @@ fn run_daemon_loop(
                             snapshot_dirty = true;
                         }
 
-                        let actions = {
-                            let (_, layer) = state.profile_mut_and_layer();
-                            tracker.handle_hid_event(&ev, Instant::now(), |b: Button| {
-                                layer
-                                    .bindings
-                                    .get(&b)
-                                    .and_then(|bind| bind.long.as_ref())
-                                    .is_some()
-                            })
-                        };
+                        let actions = tracker.handle_hid_event(&ev, Instant::now(), |b: Button| {
+                            state
+                                .cfg
+                                .resolve_binding(
+                                    state.profile_idx,
+                                    state.layer_idx,
+                                    state.global_overlay_layer,
+                                    b,
+                                )
+                                .and_then(|bind| bind.long)
+                                .is_some_and(|a| a.is_active())
+                        });
                         for act_ev in actions {
-                            let bound = {
-                                let (_, layer) = state.profile_mut_and_layer();
-                                match act_ev {
-                                    ButtonActionEvent::ShortPress(b) => {
-                                        layer.bindings.get(&b).and_then(|bind| bind.short.clone())
-                                    }
-                                    ButtonActionEvent::LongPress(b) => {
-                                        layer.bindings.get(&b).and_then(|bind| bind.long.clone())
-                                    }
-                                    _ => None,
-                                }
+                            let bound = match act_ev {
+                                ButtonActionEvent::ShortPress(b) => state
+                                    .cfg
+                                    .resolve_binding(
+                                        state.profile_idx,
+                                        state.layer_idx,
+                                        state.global_overlay_layer,
+                                        b,
+                                    )
+                                    .and_then(|bind| bind.short),
+                                ButtonActionEvent::LongPress(b) => state
+                                    .cfg
+                                    .resolve_binding(
+                                        state.profile_idx,
+                                        state.layer_idx,
+                                        state.global_overlay_layer,
+                                        b,
+                                    )
+                                    .and_then(|bind| bind.long),
+                                _ => None,
                             };
-                            if let Some(a) = bound {
+                            if let Some(a) = bound.filter(|a| a.is_active()) {
                                 if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
                                     handle_action(
                                         &a,
@@ -1384,11 +1474,16 @@ fn run_daemon_loop(
         // 5. Poll software Long Press timers & idle/screensaver/sleep transitions
         for act_ev in tracker.poll_timeouts(Instant::now()) {
             if let ButtonActionEvent::LongPress(b) = act_ev {
-                let bound = {
-                    let (_, layer) = state.profile_mut_and_layer();
-                    layer.bindings.get(&b).and_then(|bind| bind.long.clone())
-                };
-                if let Some(a) = bound {
+                let bound = state
+                    .cfg
+                    .resolve_binding(
+                        state.profile_idx,
+                        state.layer_idx,
+                        state.global_overlay_layer,
+                        b,
+                    )
+                    .and_then(|bind| bind.long);
+                if let Some(a) = bound.filter(|a| a.is_active()) {
                     if !state.is_gui_focused() || action_allowed_while_gui_focused(&a) {
                         handle_action(
                             &a,
@@ -1837,6 +1932,7 @@ mod tests {
         assert!(super::action_allowed_while_gui_focused(&Action::CycleSpeed));
         assert!(super::action_allowed_while_gui_focused(&Action::NextLayer));
         assert!(super::action_allowed_while_gui_focused(&Action::SwitchLayer { index: 1 }));
+        assert!(super::action_allowed_while_gui_focused(&Action::ToggleGlobalLayer { index: 1 }));
         assert!(super::action_allowed_while_gui_focused(&Action::ToggleLcdMode {
             mode: wturval_core::config::LcdMode::Media
         }));
@@ -1910,5 +2006,73 @@ mod tests {
             conn_gen: 0,
         };
         assert_eq!(urgent_media.min_cooldown(), super::MIN_URGENT_LCD_COOLDOWN);
+    }
+
+    #[test]
+    fn test_toggle_global_layer_overlay_and_foolproof_exit() {
+        let mut cfg = wturval_core::config::AppConfig::default_starter();
+        let mut layer2 = cfg.profiles[0].layers[0].clone();
+        layer2.name = "OBS / Media".to_string();
+        cfg.profiles[0].layers.push(layer2);
+        cfg.profiles[0].axis.deadzone = 0.11;
+        cfg.profiles[1].inherit_curve = true;
+        cfg.profiles[1].inherit_axes = false;
+        cfg.profiles[1].axis.global_speed = 1.6;
+
+        let mut state = super::DaemonState::new(std::path::PathBuf::from("test.toml"), cfg);
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lcd_worker = super::LcdWorker::spawn(std::sync::Arc::clone(&shutdown));
+        let input = super::InputEmulator::new();
+        let now_playing = super::NowPlayingMonitor::spawn(std::sync::Arc::clone(&shutdown));
+
+        // Switch to Plasticity
+        assert!(state.on_foreground_process("Plasticity.exe"));
+        assert_eq!(state.profile_mut_and_layer().0.name, "Plasticity");
+
+        // ToggleGlobalLayer(1) enters Global Layer 2 overlay while keeping Plasticity 6DoF
+        super::handle_action(
+            &wturval_core::config::Action::ToggleGlobalLayer { index: 1 },
+            &mut state,
+            &input,
+            None,
+            &lcd_worker,
+            0.0,
+            &now_playing,
+        );
+        assert_eq!(state.global_overlay_layer, Some(1));
+        let eff = state.effective_axis_cfg();
+        assert!((eff.deadzone - 0.11).abs() < 1e-6);
+        assert!((eff.global_speed - 1.6).abs() < 1e-6);
+
+        // Foolproof exit via NextLayer returns to Plasticity layer 0 without advancing layer_idx
+        super::handle_action(
+            &wturval_core::config::Action::NextLayer,
+            &mut state,
+            &input,
+            None,
+            &lcd_worker,
+            0.0,
+            &now_playing,
+        );
+        assert_eq!(state.global_overlay_layer, None);
+        assert_eq!(state.layer_idx, 0);
+
+        // On Global profile itself, ToggleGlobalLayer switches layer_idx directly
+        assert!(state.on_foreground_process("notepad.exe"));
+        super::handle_action(
+            &wturval_core::config::Action::ToggleGlobalLayer { index: 1 },
+            &mut state,
+            &input,
+            None,
+            &lcd_worker,
+            0.0,
+            &now_playing,
+        );
+        assert_eq!(state.global_overlay_layer, None);
+        assert_eq!(state.layer_idx, 1);
+
+        shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        now_playing.shutdown();
+        lcd_worker.shutdown();
     }
 }

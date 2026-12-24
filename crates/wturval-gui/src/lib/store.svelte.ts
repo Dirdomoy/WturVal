@@ -12,7 +12,10 @@ import {
 } from './api';
 import { i18n, t, type Lang } from './i18n.svelte';
 import type {
+  Action,
   AppConfig,
+  AxisConfig,
+  ButtonBinding,
   ButtonMeta,
   DaemonStatus,
   IntegrationStatus,
@@ -37,6 +40,7 @@ function daemonMetaEqual(a: DaemonStatus | null, b: DaemonStatus | null): boolea
     a.profile_name !== b.profile_name ||
     a.layer_name !== b.layer_name ||
     a.layer_index !== b.layer_index ||
+    a.global_overlay_layer !== b.global_overlay_layer ||
     a.lcd_mode !== b.lcd_mode ||
     a.lock_rotation !== b.lock_rotation ||
     a.lock_translation !== b.lock_translation ||
@@ -122,7 +126,12 @@ export class AppStore {
 
   shouldAnimateAxes(): boolean {
     if (this.docHidden) return false;
-    if (!this.windowFocused && this.daemon !== null && this.daemon.profile_name !== 'Desktop') {
+    if (
+      !this.windowFocused &&
+      this.daemon !== null &&
+      this.daemon.profile_name !== 'Global' &&
+      this.daemon.profile_name !== 'Desktop'
+    ) {
       return false;
     }
     return true;
@@ -229,6 +238,165 @@ export class AppStore {
   selectedButton = $derived.by<ButtonMeta | null>(() => {
     return this.buttons.find((b) => b.id === this.selectedButtonId) ?? this.buttons[0] ?? null;
   });
+
+  globalProfileIndex = $derived.by<number>(() => {
+    if (!this.config || this.config.profiles.length === 0) return 0;
+    const idx = this.config.profiles.findIndex((p) => p.process_names.length === 0);
+    return idx >= 0 ? idx : 0;
+  });
+
+  globalProfile = $derived.by<ProfileConfig | null>(() => {
+    if (!this.config || this.config.profiles.length === 0) return null;
+    return this.config.profiles[this.globalProfileIndex] ?? null;
+  });
+
+  isGlobalProfile = $derived.by<boolean>(() => {
+    return this.profileIdx === this.globalProfileIndex;
+  });
+
+  functionKeyIndex(id: string): number | null {
+    if (!id.startsWith('key')) return null;
+    const n = Number(id.slice(3));
+    return Number.isInteger(n) && n >= 1 && n <= 12 ? n - 1 : null;
+  }
+
+  isActionActive(a: Action | null | undefined): boolean {
+    return Boolean(a && a.type !== 'none');
+  }
+
+  getButtonOrigin(buttonId: string): 'global' | 'layer0' | 'local' | 'disabled' | 'none' {
+    const p = this.activeProfile;
+    const l = this.activeLayer;
+    const gL0 = this.globalProfile?.layers[0] ?? null;
+    if (!p || !l) return 'none';
+
+    const fIdx = this.functionKeyIndex(buttonId);
+    const onGlobalL0 = this.isGlobalProfile && this.layerIdx === 0;
+    if (fIdx !== null) {
+      if (!onGlobalL0 && l.lcd_cells[fIdx]?.inherit_global) {
+        return 'global';
+      }
+      const own = l.bindings[buttonId];
+      if (!own) return 'none';
+      if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
+        return 'disabled';
+      }
+      return 'local';
+    }
+
+    const own = l.bindings[buttonId];
+    if (own) {
+      if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
+        return onGlobalL0 ? 'none' : 'disabled';
+      }
+      return 'local';
+    }
+    if (this.layerIdx > 0 && p.layers[0]?.bindings[buttonId]) {
+      return 'layer0';
+    }
+    if (!this.isGlobalProfile && gL0?.bindings[buttonId]) {
+      return 'global';
+    }
+    return 'none';
+  }
+
+  resolveBinding(buttonId: string): ButtonBinding | null {
+    const p = this.activeProfile;
+    const l = this.activeLayer;
+    const gL0 = this.globalProfile?.layers[0] ?? null;
+    if (!p || !l) return null;
+
+    const fIdx = this.functionKeyIndex(buttonId);
+    const onGlobalL0 = this.isGlobalProfile && this.layerIdx === 0;
+    if (fIdx !== null) {
+      if (!onGlobalL0 && l.lcd_cells[fIdx]?.inherit_global) {
+        return gL0?.bindings[buttonId] ?? null;
+      }
+      return l.bindings[buttonId] ?? null;
+    }
+
+    if (l.bindings[buttonId]) return l.bindings[buttonId];
+    if (this.layerIdx > 0 && p.layers[0]?.bindings[buttonId]) {
+      return p.layers[0].bindings[buttonId];
+    }
+    if (!this.isGlobalProfile && gL0?.bindings[buttonId]) {
+      return gL0.bindings[buttonId];
+    }
+    return null;
+  }
+
+  resolveLcdCell(cellIdx: number): { cell: LcdCellConfig; inherited: boolean } {
+    const l = this.activeLayer;
+    const gCell = this.globalProfile?.layers[0]?.lcd_cells[cellIdx];
+    const localCell = l?.lcd_cells[cellIdx] ?? { label: '', accent: '#ECCF68' };
+    const onGlobalL0 = this.isGlobalProfile && this.layerIdx === 0;
+    if (!onGlobalL0 && localCell.inherit_global) {
+      return {
+        cell: gCell ?? { label: '', accent: '#ECCF68' },
+        inherited: true,
+      };
+    }
+    return { cell: localCell, inherited: false };
+  }
+
+  resolveAxisConfig(profile: ProfileConfig): AxisConfig {
+    const g = this.globalProfile;
+    if (!g || profile === g) return profile.axis;
+    return {
+      deadzone: profile.inherit_curve ? g.axis.deadzone : profile.axis.deadzone,
+      curve: profile.inherit_curve ? g.axis.curve : profile.axis.curve,
+      sensitivity: profile.inherit_axes ? g.axis.sensitivity : profile.axis.sensitivity,
+      invert: profile.inherit_axes ? g.axis.invert : profile.axis.invert,
+      global_speed: profile.inherit_axes ? g.axis.global_speed : profile.axis.global_speed,
+      dominant_axis: profile.inherit_axes ? g.axis.dominant_axis : profile.axis.dominant_axis,
+      lock_rotation: profile.inherit_axes ? g.axis.lock_rotation : profile.axis.lock_rotation,
+      lock_translation: profile.inherit_axes ? g.axis.lock_translation : profile.axis.lock_translation,
+    };
+  }
+
+  resetButtonToGlobal(buttonId: string): void {
+    const l = this.activeLayer;
+    if (!l || (this.isGlobalProfile && this.layerIdx === 0)) return;
+    delete l.bindings[buttonId];
+    const fIdx = this.functionKeyIndex(buttonId);
+    if (fIdx !== null && l.lcd_cells[fIdx]) {
+      l.lcd_cells[fIdx].inherit_global = true;
+    }
+    this.schedulePreview(40);
+  }
+
+  disableButtonLocally(buttonId: string): void {
+    const l = this.activeLayer;
+    if (!l || (this.isGlobalProfile && this.layerIdx === 0)) return;
+    const fIdx = this.functionKeyIndex(buttonId);
+    if (fIdx !== null && l.lcd_cells[fIdx]) {
+      l.lcd_cells[fIdx].inherit_global = false;
+    }
+    l.bindings[buttonId] = { short: { type: 'none' }, long: null };
+    this.schedulePreview(40);
+  }
+
+  promoteButtonToGlobal(buttonId: string): void {
+    const gL0 = this.globalProfile?.layers[0];
+    const l = this.activeLayer;
+    if (!gL0 || !l || (this.isGlobalProfile && this.layerIdx === 0)) return;
+    const resolved = this.resolveBinding(buttonId);
+    if (resolved) {
+      gL0.bindings[buttonId] = structuredClone($state.snapshot(resolved) as ButtonBinding);
+    } else {
+      delete gL0.bindings[buttonId];
+    }
+    const fIdx = this.functionKeyIndex(buttonId);
+    if (fIdx !== null && l.lcd_cells[fIdx]) {
+      const cell = this.resolveLcdCell(fIdx).cell;
+      gL0.lcd_cells[fIdx] = {
+        ...structuredClone($state.snapshot(cell) as LcdCellConfig),
+        inherit_global: false,
+      };
+    }
+    this.schedulePreview(40);
+    this.notify('ok', t('toastPromotedToGlobal'));
+  }
 
   async init(): Promise<void> {
     this.loading = true;
@@ -565,6 +733,8 @@ export class AppStore {
       process_names: [],
       output_mode: 'emulate2d',
       udp_port: null,
+      inherit_curve: true,
+      inherit_axes: true,
       axis: {
         deadzone: 0.04,
         curve: { type: 'exponential', power: 1.5 },
@@ -590,7 +760,7 @@ export class AppStore {
   }
 
   deleteActiveProfile(): void {
-    if (!this.config || this.config.profiles.length <= 1) return;
+    if (!this.config || this.config.profiles.length <= 1 || this.isGlobalProfile) return;
     this.config.profiles.splice(this.profileIdx, 1);
     this.profileIdx = Math.max(0, this.profileIdx - 1);
     this.layerIdx = 0;

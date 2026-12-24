@@ -9,7 +9,7 @@ use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Transform};
 
-use crate::config::{LayerConfig, LcdConfig, LcdStatusPosition, LcdTheme, ProfileConfig};
+use crate::config::{LayerConfig, LcdCellConfig, LcdConfig, LcdStatusPosition, LcdTheme, ProfileConfig};
 use crate::lcd::{scale_rgb_to_bgr565, LCD_HEIGHT, LCD_WIDTH};
 
 #[derive(Debug, Clone)]
@@ -55,9 +55,9 @@ pub fn parse_hex_rgb(hex: Option<&str>, fallback: [u8; 3]) -> [u8; 3] {
     [r, g, b]
 }
 
-pub fn cells_from_layer(layer: &LayerConfig) -> [CellView; 12] {
+pub fn cells_from_slice(cells: &[LcdCellConfig]) -> [CellView; 12] {
     std::array::from_fn(|i| {
-        let cfg = layer.lcd_cells.get(i);
+        let cfg = cells.get(i);
         CellView {
             key_num: (i + 1) as u8,
             label: cfg.map(|c| c.label.clone()).unwrap_or_default(),
@@ -67,6 +67,10 @@ pub fn cells_from_layer(layer: &LayerConfig) -> [CellView; 12] {
             icon_bg: cfg.is_some_and(|c| c.icon_bg),
         }
     })
+}
+
+pub fn cells_from_layer(layer: &LayerConfig) -> [CellView; 12] {
+    cells_from_slice(&layer.lcd_cells)
 }
 
 pub fn hud_status_from_profile(

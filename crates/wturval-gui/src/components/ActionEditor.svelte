@@ -8,10 +8,11 @@
     label: string;
     action: Action | null;
     layerCount: number;
+    globalLayers?: { name: string }[];
     onchange: (next: Action | null) => void;
   }
 
-  let { label, action, layerCount, onchange }: Props = $props();
+  let { label, action, layerCount, globalLayers = [], onchange }: Props = $props();
 
   const ACTION_TYPES: { value: Action['type']; key: MessageKey }[] = [
     { value: 'none', key: 'actTypeNone' },
@@ -21,6 +22,7 @@
     { value: 'mouse_click', key: 'actTypeMouseClick' },
     { value: 'next_layer', key: 'actTypeNextLayer' },
     { value: 'switch_layer', key: 'actTypeSwitchLayer' },
+    { value: 'toggle_global_layer', key: 'actTypeToggleGlobalLayer' },
     { value: 'toggle_lock_rotation', key: 'actTypeLockRot' },
     { value: 'toggle_lock_translation', key: 'actTypeLockTrans' },
     { value: 'toggle_dominant_axis', key: 'actTypeDomAxis' },
@@ -48,6 +50,8 @@
         return { type: 'mouse_click', button: 'left' };
       case 'switch_layer':
         return { type: 'switch_layer', index: 0 };
+      case 'toggle_global_layer':
+        return { type: 'toggle_global_layer', index: globalLayers.length > 1 ? 1 : 0 };
       case 'next_layer':
         return { type: 'next_layer' };
       case 'toggle_lock_rotation':
@@ -215,6 +219,27 @@
           <option value={idx}>{t('actionSwitchLayerN', { n: idx + 1 })}</option>
         {/each}
       </select>
+    </div>
+  {:else if action?.type === 'toggle_global_layer'}
+    <div class="space-y-1.5">
+      <label class="field-label" for={`glayer-${label}`}>{t('globalLayerSelectLabel')}</label>
+      <select
+        id={`glayer-${label}`}
+        class="field"
+        value={action.index}
+        onchange={(e) =>
+          onchange({
+            type: 'toggle_global_layer',
+            index: Number((e.currentTarget as HTMLSelectElement).value),
+          })}
+      >
+        {#each (globalLayers.length > 0 ? globalLayers : [{ name: 'Layer 1' }]) as gl, idx}
+          <option value={idx}>{idx + 1} · {gl.name}</option>
+        {/each}
+      </select>
+      {#if globalLayers.length <= 1}
+        <p class="text-[11px] text-[var(--text-muted)]">{t('globalLayerOnlyOneHint')}</p>
+      {/if}
     </div>
   {:else if action?.type === 'toggle_lcd_mode'}
     <div>

@@ -33,6 +33,9 @@
   let dragIdx = $state<number | null>(null);
 
   const profile = $derived(store.activeProfile);
+  const effectiveAxis = $derived(profile ? store.resolveAxisConfig(profile) : null);
+  const curveInherited = $derived(Boolean(profile && !store.isGlobalProfile && profile.inherit_curve));
+  const axesInherited = $derived(Boolean(profile && !store.isGlobalProfile && profile.inherit_axes));
 
   let dotEl = $state<SVGCircleElement | null>(null);
   let magTextEl = $state<HTMLSpanElement | null>(null);
@@ -180,20 +183,20 @@
   });
 
   function evalCurve(x: number): number {
-    if (!profile) return x;
-    const dz = Math.min(0.9, Math.max(0, profile.axis.deadzone));
+    if (!effectiveAxis) return x;
+    const dz = Math.min(0.9, Math.max(0, effectiveAxis.deadzone));
     if (x <= dz) return 0;
     const norm = Math.min(1, (x - dz) / Math.max(0.001, 1 - dz));
-    if (profile.axis.curve.type === 'exponential') {
-      return Math.pow(norm, Math.max(0.2, profile.axis.curve.power));
+    if (effectiveAxis.curve.type === 'exponential') {
+      return Math.pow(norm, Math.max(0.2, effectiveAxis.curve.power));
     }
-    if (profile.axis.curve.type === 'custom') {
-      return evalCustomCurve(norm, profile.axis.curve.points);
+    if (effectiveAxis.curve.type === 'custom') {
+      return evalCustomCurve(norm, effectiveAxis.curve.points);
     }
     return norm;
   }
 
-  const dzRatio = $derived(profile ? Math.min(0.9, Math.max(0, profile.axis.deadzone)) : 0.04);
+  const dzRatio = $derived(effectiveAxis ? Math.min(0.9, Math.max(0, effectiveAxis.deadzone)) : 0.04);
   const dzWidthPx = $derived(dzRatio * PLOT_W);
 
   const curvePath = $derived.by(() => {
@@ -279,7 +282,33 @@
     svgEl?.setPointerCapture?.(e.pointerId);
   }
 
+  function toggleInheritCurve(next: boolean): void {
+    if (!profile || store.isGlobalProfile) return;
+    const g = store.globalProfile?.axis;
+    if (!next && g) {
+      profile.axis.deadzone = g.deadzone;
+      profile.axis.curve = structuredClone($state.snapshot(g.curve));
+    }
+    profile.inherit_curve = next;
+  }
+
+  function toggleInheritAxes(next: boolean): void {
+    if (!profile || store.isGlobalProfile) return;
+    const g = store.globalProfile?.axis;
+    if (!next && g) {
+      profile.axis.global_speed = g.global_speed;
+      profile.axis.sensitivity = [...g.sensitivity] as [number, number, number, number, number, number];
+      profile.axis.invert = [...g.invert] as [boolean, boolean, boolean, boolean, boolean, boolean];
+      profile.axis.dominant_axis = g.dominant_axis;
+      profile.axis.lock_rotation = g.lock_rotation;
+      profile.axis.lock_translation = g.lock_translation;
+    }
+    profile.inherit_axes = next;
+    store.schedulePreview(60);
+  }
+
   function onPlotPointerDown(e: PointerEvent): void {
+    if (curveInherited) return;
     if (e.button !== 0 || !profile || profile.axis.curve.type !== 'custom') return;
     if (profile.axis.curve.points.length >= MAX_CUSTOM_POINTS) return;
     const pt = svgClientToPlot(e.clientX, e.clientY);
@@ -331,7 +360,7 @@
   }
 </script>
 
-{#if profile}
+{#if profile && effectiveAxis}
   <div class="space-y-4 overflow-y-auto h-full pr-1">
     <!-- Profile routing & output mode -->
     <section class="panel p-4 space-y-3">
@@ -341,7 +370,7 @@
             {t('sextantTitle', { name: profile.name })}
           </h2>
           <p class="text-[12px] text-[var(--text-secondary)]">
-            {t('sextantSubtitle')}
+            {store.isGlobalProfile ? t('globalProfileDesc') : t('sextantSubtitle')}
           </p>
         </div>
         <div class="flex items-center gap-2">
@@ -360,65 +389,67 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-[1fr_180px] gap-3">
-        <div>
-          <div class="flex items-center gap-1.5 mb-1">
-            <label class="field-label mb-0" for="proc-add">{t('profileAppsLabel')}</label>
-            <HelpTip text={t('profileAppsHelp')} />
+      {#if !store.isGlobalProfile}
+        <div class="grid grid-cols-1 lg:grid-cols-[1fr_180px] gap-3">
+          <div>
+            <div class="flex items-center gap-1.5 mb-1">
+              <label class="field-label mb-0" for="proc-add">{t('profileAppsLabel')}</label>
+              <HelpTip text={t('profileAppsHelp')} />
+            </div>
+            <div class="flex gap-2">
+              <input
+                id="proc-add"
+                class="field flex-1"
+                type="text"
+                placeholder="Plasticity.exe, blender.exe..."
+                bind:value={procDraft}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') addProcess();
+                }}
+              />
+              <button type="button" class="btn-secondary" onclick={addProcess}>{t('add')}</button>
+            </div>
+            {#if profile.process_names.length > 0}
+              <div class="flex flex-wrap gap-1.5 mt-2">
+                {#each profile.process_names as proc, idx}
+                  <span class="badge badge-muted gap-1.5">
+                    <span class="mono font-normal">{proc}</span>
+                    <button
+                      type="button"
+                      class="text-[var(--text-muted)] hover:text-[#ffb299]"
+                      aria-label={t('removeItemAria', { name: proc })}
+                      onclick={() => removeProcess(idx)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
           </div>
-          <div class="flex gap-2">
+
+          <div>
+            <div class="flex items-center gap-1.5 mb-1">
+              <label class="field-label mb-0" for="udp-port">{t('pluginPortLabel')}</label>
+              <HelpTip text={t('pluginPortHelp')} />
+            </div>
             <input
-              id="proc-add"
-              class="field flex-1"
-              type="text"
-              placeholder="Plasticity.exe, blender.exe..."
-              bind:value={procDraft}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') addProcess();
+              id="udp-port"
+              class="field mono"
+              type="number"
+              min="1024"
+              max="65535"
+              placeholder={t('auto')}
+              disabled={profile.output_mode !== 'native3d'}
+              value={profile.udp_port ?? ''}
+              oninput={(e) => {
+                const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                profile.udp_port = raw ? Number(raw) : null;
               }}
             />
-            <button type="button" class="btn-secondary" onclick={addProcess}>{t('add')}</button>
           </div>
-          {#if profile.process_names.length > 0}
-            <div class="flex flex-wrap gap-1.5 mt-2">
-              {#each profile.process_names as proc, idx}
-                <span class="badge badge-muted gap-1.5">
-                  <span class="mono font-normal">{proc}</span>
-                  <button
-                    type="button"
-                    class="text-[var(--text-muted)] hover:text-[#ffb299]"
-                    aria-label={t('removeItemAria', { name: proc })}
-                    onclick={() => removeProcess(idx)}
-                  >
-                    ×
-                  </button>
-                </span>
-              {/each}
-            </div>
-          {/if}
         </div>
-
-        <div>
-          <div class="flex items-center gap-1.5 mb-1">
-            <label class="field-label mb-0" for="udp-port">{t('pluginPortLabel')}</label>
-            <HelpTip text={t('pluginPortHelp')} />
-          </div>
-          <input
-            id="udp-port"
-            class="field mono"
-            type="number"
-            min="1024"
-            max="65535"
-            placeholder={t('auto')}
-            disabled={profile.output_mode !== 'native3d'}
-            value={profile.udp_port ?? ''}
-            oninput={(e) => {
-              const raw = (e.currentTarget as HTMLInputElement).value.trim();
-              profile.udp_port = raw ? Number(raw) : null;
-            }}
-          />
-        </div>
-      </div>
+      {/if}
     </section>
 
     <!-- Response curve & global controls (isotropic 3D vector curve preserves diagonal angle) -->
@@ -429,8 +460,8 @@
             <h3 class="serif text-[16px] font-bold text-[#eccf68]">{t('responseCurveTitle')}</h3>
             <HelpTip text={t('responseCurveHelp')} />
           </span>
-          {#if profile.axis.curve.type === 'custom' && dragIdx !== null && profile.axis.curve.points[dragIdx]}
-            {@const pt = profile.axis.curve.points[dragIdx]}
+          {#if !curveInherited && effectiveAxis.curve.type === 'custom' && dragIdx !== null && effectiveAxis.curve.points[dragIdx]}
+            {@const pt = effectiveAxis.curve.points[dragIdx]}
             <span class="mono text-[11px] text-[#eccf68]">
               {Math.round(pt[0] * 100)}% → {Math.round(pt[1] * 100)}%
             </span>
@@ -445,7 +476,7 @@
           <svg
             bind:this={svgEl}
             viewBox="0 0 280 156"
-            class={['w-full h-auto select-none', { 'cursor-crosshair': profile.axis.curve.type === 'custom' }]}
+            class={['w-full h-auto select-none', { 'cursor-crosshair': !curveInherited && effectiveAxis.curve.type === 'custom' }]}
             role="img"
             aria-label={t('curveChartAria')}
             onpointerdown={onPlotPointerDown}
@@ -454,7 +485,7 @@
             onpointercancel={onSvgPointerUp}
           >
             <rect x="24" y="14" width="232" height="128" fill="none" stroke="rgba(130, 88, 62, 0.42)" stroke-width="1" />
-            {#if profile.axis.curve.type === 'custom'}
+            {#if effectiveAxis.curve.type === 'custom'}
               {#each [0.25, 0.5, 0.75] as frac}
                 {@const gx = PAD_X + (dzRatio + frac * (1 - dzRatio)) * PLOT_W}
                 {@const gy = SVG_H - PAD_Y - frac * PLOT_H}
@@ -466,15 +497,15 @@
             <line x1="24" y1="142" x2="256" y2="14" stroke="rgba(254, 188, 144, 0.28)" stroke-dasharray="3 3" stroke-width="1" />
             <path d={curvePath} fill="none" stroke="#eccf68" stroke-width="2.2" stroke-linecap="round" />
 
-            {#if profile.axis.curve.type === 'custom'}
+            {#if effectiveAxis.curve.type === 'custom'}
               <!-- Fixed endpoints -->
               <circle cx={PAD_X + dzWidthPx} cy="142" r="3" fill="#82583e" stroke="#eccf68" stroke-width="1" />
               <circle cx="256" cy="14" r="3" fill="#82583e" stroke="#eccf68" stroke-width="1" />
 
-              {#each profile.axis.curve.points as pt, idx}
+              {#each effectiveAxis.curve.points as pt, idx}
                 {@const pos = pointToSvg(pt[0], pt[1])}
                 <g
-                  class="cursor-grab active:cursor-grabbing"
+                  class={curveInherited ? 'pointer-events-none opacity-60' : 'cursor-grab active:cursor-grabbing'}
                   role="button"
                   tabindex="-1"
                   aria-label={`Point ${idx + 1}`}
@@ -482,11 +513,11 @@
                   oncontextmenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    removeCustomPoint(idx);
+                    if (!curveInherited) removeCustomPoint(idx);
                   }}
                   ondblclick={(e) => {
                     e.stopPropagation();
-                    removeCustomPoint(idx);
+                    if (!curveInherited) removeCustomPoint(idx);
                   }}
                 >
                   <circle cx={pos.sx} cy={pos.sy} r="12" fill="transparent" />
@@ -517,19 +548,44 @@
           </svg>
         </div>
         <p class="text-[11px] text-[var(--text-muted)]">
-          {profile.axis.curve.type === 'custom' ? t('customPointsHint') : t('curveChartDesc')}
+          {!curveInherited && effectiveAxis.curve.type === 'custom' ? t('customPointsHint') : t('curveChartDesc')}
         </p>
       </section>
 
       <section class="panel p-4 space-y-4">
+        {#if !store.isGlobalProfile}
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-[rgba(130,88,62,0.3)]">
+            <div class="flex items-center gap-2">
+              <BrassToggle
+                checked={curveInherited}
+                label={t('inheritCurveToggle')}
+                ontoggle={toggleInheritCurve}
+              />
+              {#if curveInherited}
+                <span class="badge badge-ok">{t('axesUsingGlobalBadge')}</span>
+              {/if}
+            </div>
+            <div class="flex items-center gap-2">
+              <BrassToggle
+                checked={axesInherited}
+                label={t('inheritAxesToggle')}
+                ontoggle={toggleInheritAxes}
+              />
+              {#if axesInherited}
+                <span class="badge badge-ok">{t('axesUsingGlobalBadge')}</span>
+              {/if}
+            </div>
+          </div>
+        {/if}
+
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
+          <div class:opacity-60={axesInherited}>
             <div class="flex justify-between text-[12px] mb-1">
               <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
                 <span>{t('globalSpeed')}</span>
                 <HelpTip text={t('globalSpeedHelp')} />
               </span>
-              <span class="mono text-[#eccf68]">{profile.axis.global_speed.toFixed(2)}×</span>
+              <span class="mono text-[#eccf68]">{effectiveAxis.global_speed.toFixed(2)}×</span>
             </div>
             <input
               type="range"
@@ -537,18 +593,22 @@
               min="0.1"
               max="3"
               step="0.05"
-              bind:value={profile.axis.global_speed}
-              oninput={() => store.schedulePreview(80)}
+              disabled={axesInherited}
+              value={effectiveAxis.global_speed}
+              oninput={(e) => {
+                profile.axis.global_speed = Number((e.currentTarget as HTMLInputElement).value);
+                store.schedulePreview(80);
+              }}
             />
           </div>
 
-          <div>
+          <div class:opacity-60={curveInherited}>
             <div class="flex justify-between text-[12px] mb-1">
               <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
                 <span>{t('deadzone')}</span>
                 <HelpTip text={t('deadzoneHelp')} />
               </span>
-              <span class="mono text-[#febc90]">{Math.round(profile.axis.deadzone * 100)}%</span>
+              <span class="mono text-[#febc90]">{Math.round(effectiveAxis.deadzone * 100)}%</span>
             </div>
             <input
               type="range"
@@ -556,31 +616,38 @@
               min="0"
               max="0.3"
               step="0.01"
-              bind:value={profile.axis.deadzone}
+              disabled={curveInherited}
+              value={effectiveAxis.deadzone}
+              oninput={(e) => {
+                profile.axis.deadzone = Number((e.currentTarget as HTMLInputElement).value);
+              }}
             />
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-4 pt-1">
+        <div class={['flex flex-wrap items-center gap-4 pt-1', { 'opacity-60': curveInherited }]}>
           <div class="inline-flex items-center gap-2">
             <div class="seg-group">
               <button
                 type="button"
-                class={['seg-btn', { active: profile.axis.curve.type === 'linear' }]}
+                disabled={curveInherited}
+                class={['seg-btn', { active: effectiveAxis.curve.type === 'linear' }]}
                 onclick={() => selectCurveMode('linear')}
               >
                 {t('curveLinear')}
               </button>
               <button
                 type="button"
-                class={['seg-btn', { active: profile.axis.curve.type === 'exponential' }]}
+                disabled={curveInherited}
+                class={['seg-btn', { active: effectiveAxis.curve.type === 'exponential' }]}
                 onclick={() => selectCurveMode('exponential')}
               >
                 {t('curveSmooth')}
               </button>
               <button
                 type="button"
-                class={['seg-btn', { active: profile.axis.curve.type === 'custom' }]}
+                disabled={curveInherited}
+                class={['seg-btn', { active: effectiveAxis.curve.type === 'custom' }]}
                 onclick={() => selectCurveMode('custom')}
               >
                 {t('curveCustom')}
@@ -589,14 +656,14 @@
             <HelpTip text={t('curveTypeHelp')} />
           </div>
 
-          {#if profile.axis.curve.type === 'exponential'}
+          {#if effectiveAxis.curve.type === 'exponential'}
             <div class="flex-1 min-w-[160px]">
               <div class="flex justify-between text-[12px] mb-1">
                 <span class="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
                   <span>{t('accelSmoothness')}</span>
                   <HelpTip text={t('accelSmoothnessHelp')} />
                 </span>
-                <span class="mono">{profile.axis.curve.power.toFixed(2)}</span>
+                <span class="mono">{effectiveAxis.curve.power.toFixed(2)}</span>
               </div>
               <input
                 type="range"
@@ -604,25 +671,37 @@
                 min="0.5"
                 max="3.5"
                 step="0.05"
-                bind:value={profile.axis.curve.power}
+                disabled={curveInherited}
+                value={effectiveAxis.curve.power}
+                oninput={(e) => {
+                  if (profile.axis.curve.type === 'exponential') {
+                    profile.axis.curve.power = Number((e.currentTarget as HTMLInputElement).value);
+                  }
+                }}
               />
             </div>
-          {:else if profile.axis.curve.type === 'custom'}
+          {:else if effectiveAxis.curve.type === 'custom'}
             <div class="flex-1 min-w-[180px] flex items-center justify-between gap-2">
               <span class="mono text-[12px] text-[var(--text-secondary)]">
-                {t('customPointsCount', { n: profile.axis.curve.points.length })}
+                {t('customPointsCount', { n: effectiveAxis.curve.points.length })}
               </span>
-              <button type="button" class="btn-secondary py-1 px-2.5 text-[11.5px]" onclick={resetCustomPoints}>
+              <button
+                type="button"
+                disabled={curveInherited}
+                class="btn-secondary py-1 px-2.5 text-[11.5px]"
+                onclick={resetCustomPoints}
+              >
                 {t('revert')}
               </button>
             </div>
           {/if}
         </div>
 
-        <div class="flex flex-wrap gap-6 pt-3 border-t border-[rgba(130,88,62,0.35)]">
+        <div class={['flex flex-wrap gap-6 pt-3 border-t border-[rgba(130,88,62,0.35)]', { 'opacity-60': axesInherited }]}>
           <div class="inline-flex items-center gap-1.5">
             <BrassToggle
-              checked={profile.axis.lock_rotation}
+              checked={effectiveAxis.lock_rotation}
+              disabled={axesInherited}
               label={t('actionLockRot')}
               ontoggle={(next) => {
                 profile.axis.lock_rotation = next;
@@ -633,7 +712,8 @@
           </div>
           <div class="inline-flex items-center gap-1.5">
             <BrassToggle
-              checked={profile.axis.lock_translation}
+              checked={effectiveAxis.lock_translation}
+              disabled={axesInherited}
               label={t('actionLockTrans')}
               ontoggle={(next) => {
                 profile.axis.lock_translation = next;
@@ -644,7 +724,8 @@
           </div>
           <div class="inline-flex items-center gap-1.5">
             <BrassToggle
-              checked={profile.axis.dominant_axis}
+              checked={effectiveAxis.dominant_axis}
+              disabled={axesInherited}
               label={t('actionDomAxis')}
               ontoggle={(next) => {
                 profile.axis.dominant_axis = next;
@@ -658,7 +739,7 @@
     </div>
 
     <!-- Per-axis sensitivity and inversion -->
-    <section class="panel p-4">
+    <section class={['panel p-4', { 'opacity-65': axesInherited }]}>
       <div class="section-head mb-2 flex items-center gap-1.5">
         <span>{t('perAxisTitle')}</span>
         <HelpTip text={t('perAxisHelp')} />
@@ -673,13 +754,24 @@
               min="0"
               max="3"
               step="0.05"
-              bind:value={profile.axis.sensitivity[idx]}
+              disabled={axesInherited}
+              value={effectiveAxis.sensitivity[idx]}
+              oninput={(e) => {
+                profile.axis.sensitivity[idx] = Number((e.currentTarget as HTMLInputElement).value);
+              }}
             />
             <span class="mono text-[12px] text-right">
-              {profile.axis.sensitivity[idx].toFixed(2)}×
+              {effectiveAxis.sensitivity[idx].toFixed(2)}×
             </span>
             <label class="flex items-center justify-end gap-2 cursor-pointer text-[12px] text-[var(--text-secondary)]">
-              <input type="checkbox" bind:checked={profile.axis.invert[idx]} />
+              <input
+                type="checkbox"
+                disabled={axesInherited}
+                checked={effectiveAxis.invert[idx]}
+                oninput={(e) => {
+                  profile.axis.invert[idx] = (e.currentTarget as HTMLInputElement).checked;
+                }}
+              />
               <span>{t('invert')}</span>
             </label>
           </div>

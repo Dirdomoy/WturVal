@@ -14,7 +14,11 @@
 
   const layer = $derived(store.activeLayer);
   const cfg = $derived(store.config);
-  const selectedCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
+  const onGlobalL0 = $derived(store.isGlobalProfile && store.layerIdx === 0);
+  const resolvedCells = $derived(Array.from({ length: 12 }, (_, i) => store.resolveLcdCell(i)));
+  const selectedRawCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
+  const selectedCell = $derived(resolvedCells[selectedCellIdx]?.cell ?? null);
+  const selectedInherited = $derived(!onGlobalL0 && Boolean(selectedRawCell?.inherit_global));
   const displayWaveFps = $derived(Math.max(0, Math.min(5, cfg?.lcd.wave_fps ?? 5)));
   const displayMediaFps = $derived(Math.max(1, Math.min(12, cfg?.lcd.media_fps ?? 10)));
   const activeLcdMode = $derived<LcdMode>(store.previewMode);
@@ -112,11 +116,39 @@
     cfg.screensaver.paths.splice(idx, 1);
   }
 
+  function detachCellIfInherited(): void {
+    if (!layer || !selectedRawCell || !selectedRawCell.inherit_global) return;
+    const gCell = store.globalProfile?.layers[0]?.lcd_cells[selectedCellIdx];
+    if (gCell) {
+      layer.lcd_cells[selectedCellIdx] = {
+        label: gCell.label,
+        accent: gCell.accent,
+        icon: gCell.icon ?? null,
+        icon_bg: Boolean(gCell.icon_bg),
+        inherit_global: false,
+      };
+    } else {
+      selectedRawCell.inherit_global = false;
+    }
+  }
+
+  function toggleSelectedCellInherit(next: boolean): void {
+    if (!layer || !selectedRawCell || onGlobalL0) return;
+    if (next) {
+      delete layer.bindings[`key${selectedCellIdx + 1}`];
+      selectedRawCell.inherit_global = true;
+    } else {
+      detachCellIfInherited();
+    }
+    store.schedulePreview(40);
+  }
+
   async function chooseCellIcon(): Promise<void> {
-    if (!selectedCell) return;
+    if (!selectedRawCell) return;
     const picked = await pickCellIcon();
     if (picked) {
-      selectedCell.icon = picked;
+      detachCellIfInherited();
+      selectedRawCell.icon = picked;
       store.schedulePreview(40);
     }
   }
@@ -189,7 +221,7 @@
 
       <!-- Clickable 2x6 cell strip -->
       <div class="grid grid-cols-6 gap-2">
-        {#each layer.lcd_cells as cell, idx}
+        {#each resolvedCells as item, idx}
           <button
             type="button"
             class="text-left p-2 rounded-[var(--radius-sm)] border transition-colors"
@@ -197,15 +229,35 @@
             style:border-color={selectedCellIdx === idx ? '#eccf68' : 'rgba(130, 88, 62, 0.35)'}
             onclick={() => (selectedCellIdx = idx)}
           >
-            <div class="h-1 rounded mb-1.5" style:background={cell.accent ?? '#ECCF68'}></div>
-            <div class="mono text-[10.5px] text-[var(--text-muted)]">{idx + 1}</div>
-            <div class="text-[12px] font-semibold truncate">{cell.label || '—'}</div>
+            <div class="h-1 rounded mb-1.5" style:background={item.cell.accent ?? '#ECCF68'}></div>
+            <div class="flex items-center justify-between">
+              <span class="mono text-[10.5px] text-[var(--text-muted)]">{idx + 1}</span>
+              {#if item.inherited}
+                <span class="mono text-[9.5px] px-1 rounded bg-[rgba(78,168,155,0.2)] text-[#9be4d9]">G</span>
+              {/if}
+            </div>
+            <div class="text-[12px] font-semibold truncate">{item.cell.label || '—'}</div>
           </button>
         {/each}
       </div>
 
-      {#if selectedCell}
+      {#if selectedCell && selectedRawCell}
         <div class="flex flex-wrap items-end gap-3 pt-2 border-t border-[rgba(130,88,62,0.35)]">
+          {#if !onGlobalL0}
+            <div class="w-full flex items-center justify-between gap-2 pb-1">
+              <label class="flex items-center gap-2 text-[12px] text-[var(--text-secondary)] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={selectedInherited}
+                  onchange={(e) => toggleSelectedCellInherit((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>{t('inheritCellFromGlobal')}</span>
+              </label>
+              {#if selectedInherited}
+                <span class="badge badge-ok">{t('originGlobal')}</span>
+              {/if}
+            </div>
+          {/if}
           <div class="min-w-[200px] flex-1">
             <label class="field-label" for="lcd-cell-label">{t('cellTextLabel', { n: selectedCellIdx + 1 })}</label>
             <input
@@ -215,7 +267,8 @@
               maxlength="16"
               value={selectedCell.label}
               oninput={(e) => {
-                selectedCell.label = (e.currentTarget as HTMLInputElement).value;
+                detachCellIfInherited();
+                selectedRawCell.label = (e.currentTarget as HTMLInputElement).value;
                 store.schedulePreview(80);
               }}
             />
@@ -231,7 +284,8 @@
                   style:border-color={selectedCell.accent?.toUpperCase() === hex ? '#fff3e8' : 'transparent'}
                   aria-label={t('colorAria', { color: hex })}
                   onclick={() => {
-                    selectedCell.accent = hex;
+                    detachCellIfInherited();
+                    selectedRawCell.accent = hex;
                     store.schedulePreview(40);
                   }}
                 ></button>
@@ -242,7 +296,8 @@
             type="button"
             class="btn-ghost"
             onclick={() => {
-              selectedCell.label = '';
+              detachCellIfInherited();
+              selectedRawCell.label = '';
               store.schedulePreview(40);
             }}
           >
@@ -262,7 +317,8 @@
                 class="btn-ghost py-0.5 px-1.5 text-[var(--text-muted)] hover:text-[#ffb299]"
                 aria-label={t('clearIcon')}
                 onclick={() => {
-                  selectedCell.icon = null;
+                  detachCellIfInherited();
+                  selectedRawCell.icon = null;
                   store.schedulePreview(40);
                 }}
               >
@@ -273,7 +329,8 @@
                 class={['seg-btn py-0.5 px-2.5 text-[11.5px]', { active: Boolean(selectedCell.icon_bg) }]}
                 aria-pressed={Boolean(selectedCell.icon_bg)}
                 onclick={() => {
-                  selectedCell.icon_bg = !selectedCell.icon_bg;
+                  detachCellIfInherited();
+                  selectedRawCell.icon_bg = !selectedRawCell.icon_bg;
                   store.schedulePreview(40);
                 }}
               >

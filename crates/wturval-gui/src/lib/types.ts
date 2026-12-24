@@ -58,6 +58,7 @@ export type Action =
   | { type: 'macro'; steps: MacroStep[] }
   | { type: 'mouse_click'; button: string }
   | { type: 'switch_layer'; index: number }
+  | { type: 'toggle_global_layer'; index: number }
   | { type: 'next_layer' }
   | { type: 'toggle_lock_rotation' }
   | { type: 'toggle_lock_translation' }
@@ -78,6 +79,7 @@ export interface LcdCellConfig {
   accent: string | null;
   icon?: string | null;
   icon_bg?: boolean;
+  inherit_global?: boolean;
 }
 
 export interface LayerConfig {
@@ -91,6 +93,8 @@ export interface ProfileConfig {
   process_names: string[];
   output_mode: OutputMode;
   udp_port: number | null;
+  inherit_curve?: boolean;
+  inherit_axes?: boolean;
   axis: AxisConfig;
   layers: LayerConfig[];
 }
@@ -121,6 +125,7 @@ export interface DaemonStatus {
   profile_name: string;
   layer_name: string;
   layer_index: number;
+  global_overlay_layer?: number | null;
   lcd_mode?: LcdMode;
   lock_rotation: boolean;
   lock_translation: boolean;
