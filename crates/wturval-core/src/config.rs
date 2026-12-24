@@ -61,7 +61,7 @@ pub struct LcdConfig {
     pub theme: LcdTheme,
     /// Animated Gerstner wave frame rate for the Admiralty theme (0 = static, 1..=5 FPS hardware limit).
     pub wave_fps: u8,
-    /// Frame rate for the Now Playing + Waveform LCD mode (1..=5 FPS hardware limit).
+    /// Frame rate for the Now Playing + Waveform LCD mode (1..=12 FPS hardware limit).
     pub media_fps: u8,
     /// Base font size (px) for key labels on the 640x150 LCD.
     pub cell_label_px: f32,
@@ -80,7 +80,7 @@ impl Default for LcdConfig {
             status_position: LcdStatusPosition::BottomLeft,
             theme: LcdTheme::Admiralty,
             wave_fps: 5,
-            media_fps: 4,
+            media_fps: 10,
             cell_label_px: 18.0,
             cell_num_px: 13.0,
         }

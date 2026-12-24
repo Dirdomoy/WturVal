@@ -174,7 +174,7 @@ const RU = {
   lcdModeOfflineHint: 'Запустите демон, чтобы переключать режимы экрана',
   mediaFpsLabel: 'Частота Waveform',
   mediaFpsHelp:
-    'Частота обновления спектра и прогресса трека (1–5 FPS). При движении шайбы экран мгновенно замирает без задержек 6DoF.',
+    'Частота обновления спектра и прогресса трека (1–12 FPS). Во время работы анимация замирает и возобновляется через 3 сек после отпускания шайбы.',
   statusPosLabel: 'Положение строки статуса',
   statusPosBottomLeft: 'Снизу слева',
   statusPosBottomCenter: 'Снизу по центру',
@@ -492,7 +492,7 @@ const EN: Record<MessageKey, string> = {
   lcdModeOfflineHint: 'Start the daemon to switch live LCD modes',
   mediaFpsLabel: 'Waveform FPS',
   mediaFpsHelp:
-    'Refresh rate for the spectrum bars and track progress (1–5 FPS). Freezes instantly while moving the puck for zero 6DoF jitter.',
+    'Refresh rate for the spectrum bars and track progress (1–12 FPS). Pauses during active work and resumes 3s after releasing the puck.',
   statusPosLabel: 'Status Bar Position',
   statusPosBottomLeft: 'Bottom Left',
   statusPosBottomCenter: 'Bottom Center',

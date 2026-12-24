@@ -16,7 +16,7 @@
   const cfg = $derived(store.config);
   const selectedCell = $derived(layer?.lcd_cells[selectedCellIdx] ?? null);
   const displayWaveFps = $derived(Math.max(0, Math.min(5, cfg?.lcd.wave_fps ?? 5)));
-  const displayMediaFps = $derived(Math.max(1, Math.min(5, cfg?.lcd.media_fps ?? 4)));
+  const displayMediaFps = $derived(Math.max(1, Math.min(12, cfg?.lcd.media_fps ?? 10)));
   const activeLcdMode = $derived<LcdMode>(store.previewMode);
 
   let reducedMotion = $state(false);
@@ -45,7 +45,7 @@
     const active = store.guiActive;
     stopAnim();
     if (!active || reducedMotion || fps <= 0) return;
-    const interval = Math.max(180, Math.round(1000 / fps));
+    const interval = Math.max(80, Math.round(1000 / fps));
     animTimer = setInterval(() => {
       store.previewPhase = (store.previewPhase + 0.11 * (5 / fps)) % 628.3185;
       void store.refreshPreviewFrame();
@@ -356,7 +356,7 @@
             type="range"
             class="w-full"
             min="1"
-            max="5"
+            max="12"
             step="1"
             value={displayMediaFps}
             oninput={(e) => {

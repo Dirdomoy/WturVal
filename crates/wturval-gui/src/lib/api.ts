@@ -56,7 +56,7 @@ const FALLBACK_CONFIG: AppConfig = {
     status_position: 'bottom_left',
     theme: 'admiralty',
     wave_fps: 5,
-    media_fps: 4,
+    media_fps: 10,
     cell_label_px: 18,
     cell_num_px: 13,
   },
