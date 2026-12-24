@@ -159,6 +159,10 @@ fn clamp_media_fps(fps: u8) -> u8 {
     fps.clamp(1, MAX_SAFE_MEDIA_FPS)
 }
 
+fn should_resume_media(puck_idle: Duration) -> bool {
+    puck_idle >= Duration::from_secs(3)
+}
+
 /// Renders, raw-deflate encodes, and sends MI_00 LCD frames on a dedicated background thread
 /// so HID 6DoF reads at 62.5 Hz never stall on USB Full-Speed bulk transfers.
 /// Safety guards against LCD snow and MCU HID starvation: no ZLP packets, `usb_ctrl_lock`
@@ -974,6 +978,7 @@ fn run_daemon_loop(
     let mut last_window_poll = Instant::now() - Duration::from_secs(1);
     let mut last_motion_step = Instant::now();
     let mut last_input_activity = Instant::now();
+    let mut last_puck_activity = Instant::now() - Duration::from_secs(3);
     let mut last_os_input_tick = window::last_system_input_tick();
     let mut last_active_motion_rx: Option<Instant> = None;
     let mut hid_gap_max_at = Instant::now();
@@ -1123,18 +1128,10 @@ fn run_daemon_loop(
             }
         }
 
-        // 3. Poll foreground window & OS input activity every 30ms; ignore transient NULL HWNDs mid-Alt-Tab.
+        // 3. Poll foreground window & OS input activity every 30ms; update foreground process first
+        // so switching to GUI/Desktop clears 3D OS-input pause before checking GetLastInputInfo.
         if last_window_poll.elapsed() >= Duration::from_millis(30) {
             last_window_poll = now;
-            if let Some(tick) = window::last_system_input_tick() {
-                if last_os_input_tick != Some(tick) {
-                    last_os_input_tick = Some(tick);
-                    if state.should_pause_waves_on_os_input() {
-                        last_input_activity = now;
-                        lcd_worker.cancel_non_urgent();
-                    }
-                }
-            }
             if let Some(proc_name) = window::active_process_name() {
                 if state.active_process.as_deref() != Some(proc_name.as_str()) {
                     let switched = state.on_foreground_process(&proc_name);
@@ -1146,6 +1143,15 @@ fn run_daemon_loop(
                         {
                             apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                         }
+                    }
+                }
+            }
+            if let Some(tick) = window::last_system_input_tick() {
+                if last_os_input_tick != Some(tick) {
+                    last_os_input_tick = Some(tick);
+                    if state.lcd_mode == LcdMode::Keys && state.should_pause_waves_on_os_input() {
+                        last_input_activity = now;
+                        lcd_worker.cancel_non_urgent();
                     }
                 }
             }
@@ -1208,6 +1214,8 @@ fn run_daemon_loop(
                                     }
                                     last_active_motion_rx = Some(t);
                                     last_input_activity = t;
+                                    last_puck_activity = t;
+                                    last_media_sig = None;
                                     lcd_worker.cancel_non_urgent();
                                 } else {
                                     last_active_motion_rx = None;
@@ -1237,7 +1245,10 @@ fn run_daemon_loop(
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
                                 snapshot_dirty = true;
                                 if *mask != 0 {
-                                    last_input_activity = Instant::now();
+                                    let t = Instant::now();
+                                    last_input_activity = t;
+                                    last_puck_activity = t;
+                                    last_media_sig = None;
                                     lcd_worker.cancel_non_urgent();
                                     user_active = true;
                                 }
@@ -1248,7 +1259,10 @@ fn run_daemon_loop(
                                     state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
-                                last_input_activity = Instant::now();
+                                let t = Instant::now();
+                                last_input_activity = t;
+                                last_puck_activity = t;
+                                last_media_sig = None;
                                 lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
@@ -1259,7 +1273,10 @@ fn run_daemon_loop(
                                     state.mask03 | state.short_mask | state.long_mask;
                                 axes_bus.publish(state.last_axes, state.pressed_mask);
                                 state.pressed_buttons = pressed_buttons_from_mask(state.pressed_mask);
-                                last_input_activity = Instant::now();
+                                let t = Instant::now();
+                                last_input_activity = t;
+                                last_puck_activity = t;
+                                last_media_sig = None;
                                 lcd_worker.cancel_non_urgent();
                                 snapshot_dirty = true;
                                 user_active = true;
@@ -1437,28 +1454,18 @@ fn run_daemon_loop(
             && matches!(state.display_override, DisplayOverride::None)
         {
             if state.lcd_mode == LcdMode::Media {
-                // Zero-jitter 6DoF priority: match Admiralty Waves 3s idle + OS-input cooldown.
-                if last_input_activity.elapsed() >= Duration::from_secs(3) {
-                    if let Some(tick) = window::last_system_input_tick() {
-                        if last_os_input_tick != Some(tick) {
-                            last_os_input_tick = Some(tick);
-                            if state.should_pause_waves_on_os_input() {
-                                last_input_activity = Instant::now();
-                                lcd_worker.cancel_non_urgent();
-                            }
-                        }
-                    }
-                    if last_input_activity.elapsed() >= Duration::from_secs(3) {
-                        let fps = clamp_media_fps(state.cfg.lcd.media_fps);
-                        let interval = Duration::from_millis(1000 / (fps as u64));
-                        if last_media_tick.elapsed() >= interval {
-                            last_media_tick = Instant::now();
-                            let view = now_playing.snapshot();
-                            let sig = MediaFrameSig::from_view(&view);
-                            if last_media_sig.as_ref() != Some(&sig) {
-                                last_media_sig = Some(sig);
-                                lcd_worker.submit(state.build_lcd_job(wave_phase, Some(&view), false));
-                            }
+                // Zero-jitter 6DoF priority: pause while SpaceMouse puck/buttons are active,
+                // and resume 3s after releasing the puck (independent of regular OS mouse/keyboard).
+                if should_resume_media(last_puck_activity.elapsed()) {
+                    let fps = clamp_media_fps(state.cfg.lcd.media_fps);
+                    let interval = Duration::from_millis(1000 / (fps as u64));
+                    if last_media_tick.elapsed() >= interval {
+                        last_media_tick = Instant::now();
+                        let view = now_playing.snapshot();
+                        let sig = MediaFrameSig::from_view(&view);
+                        if last_media_sig.as_ref() != Some(&sig) {
+                            last_media_sig = Some(sig);
+                            lcd_worker.submit(state.build_lcd_job(wave_phase, Some(&view), false));
                         }
                     }
                 }
@@ -1869,6 +1876,13 @@ mod tests {
         assert_eq!(super::clamp_wave_fps(5), 5);
         assert_eq!(super::clamp_wave_fps(12), 5);
         assert_eq!(super::clamp_wave_fps(255), 5);
+    }
+
+    #[test]
+    fn test_media_resume_uses_3s_puck_cooldown() {
+        assert!(!super::should_resume_media(std::time::Duration::from_millis(2999)));
+        assert!(super::should_resume_media(std::time::Duration::from_secs(3)));
+        assert!(super::should_resume_media(std::time::Duration::from_secs(10)));
     }
 
     #[test]
