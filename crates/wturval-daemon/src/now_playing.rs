@@ -59,10 +59,51 @@ pub fn compute_spectrum_bars(samples: &[f32], sample_rate: u32) -> ([f32; SPECTR
         let mag = mag_sq.sqrt() / norm;
         let tilt = 1.0 + 0.6 * t;
         let db = 20.0 * (mag * tilt).max(1e-6).log10();
-        *slot = ((db + 52.0) / 46.0).clamp(0.0, 1.0);
+        *slot = ((db + 56.0) / 48.0).clamp(0.0, 1.0);
     }
 
-    (bars, true)
+    let has_sig = bars.iter().any(|&b| b >= 0.06);
+    (bars, has_sig)
+}
+
+/// Computes live SMTC playback position from `raw_pos_ms`, `LastUpdatedTime` (100ns FILETIME),
+/// current time (100ns FILETIME), and `playback_rate`.
+pub fn compute_smtc_position_ms(
+    raw_pos_ms: u64,
+    duration_ms: u64,
+    status: MediaPlaybackState,
+    last_updated_100ns: i64,
+    now_100ns: i64,
+    playback_rate: f64,
+) -> u64 {
+    let mut pos = raw_pos_ms;
+    if status == MediaPlaybackState::Playing
+        && last_updated_100ns > 0
+        && now_100ns > last_updated_100ns
+    {
+        let elapsed_ms = ((now_100ns - last_updated_100ns) / 10_000) as u64;
+        let rate = if playback_rate.is_finite() && playback_rate > 0.0 && playback_rate <= 4.0 {
+            playback_rate
+        } else {
+            1.0
+        };
+        pos = pos.saturating_add(((elapsed_ms as f64) * rate).round() as u64);
+    }
+    if duration_ms > 0 {
+        pos.min(duration_ms)
+    } else {
+        pos
+    }
+}
+
+/// Returns true if an audio endpoint name is a microphone / mic-monitor device
+/// that should be ignored when auto-selecting a render endpoint for loopback.
+pub fn is_microphone_endpoint_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("microphone")
+        || name.to_lowercase().contains("микрофон")
+        || low.contains("headset mic")
+        || low.contains("mic in")
 }
 
 /// Smooths spectrum bars with fast attack (0.65) and smooth decay (0.72).
@@ -77,7 +118,6 @@ pub fn smooth_bars(prev: &mut [f32; SPECTRUM_BANDS], target: &[f32; SPECTRUM_BAN
     }
 }
 
-#[derive(Default)]
 struct SharedNowPlaying {
     title: String,
     artist: String,
@@ -85,10 +125,29 @@ struct SharedNowPlaying {
     status: MediaPlaybackState,
     position_ms: u64,
     duration_ms: u64,
+    playback_rate: f64,
     position_updated_at: Option<Instant>,
     cover_rgba: Option<Arc<(u32, u32, Vec<u8>)>>,
     bars: [f32; SPECTRUM_BANDS],
     has_audio_signal: bool,
+}
+
+impl Default for SharedNowPlaying {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            status: MediaPlaybackState::Stopped,
+            position_ms: 0,
+            duration_ms: 0,
+            playback_rate: 1.0,
+            position_updated_at: None,
+            cover_rgba: None,
+            bars: [0.0; SPECTRUM_BANDS],
+            has_audio_signal: false,
+        }
+    }
 }
 
 pub struct NowPlayingMonitor {
@@ -179,7 +238,12 @@ impl NowPlayingReader {
         let mut pos = g.position_ms;
         if g.status == MediaPlaybackState::Playing {
             if let Some(t0) = g.position_updated_at {
-                pos = pos.saturating_add(t0.elapsed().as_millis() as u64);
+                let rate = if g.playback_rate.is_finite() && g.playback_rate > 0.0 && g.playback_rate <= 4.0 {
+                    g.playback_rate
+                } else {
+                    1.0
+                };
+                pos = pos.saturating_add(((t0.elapsed().as_millis() as f64) * rate).round() as u64);
                 if g.duration_ms > 0 {
                     pos = pos.min(g.duration_ms);
                 }
@@ -203,7 +267,10 @@ impl NowPlayingReader {
 mod win_impl {
     use super::*;
     use std::ffi::c_void;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use windows::core::GUID;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::STGM_READ;
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession,
         GlobalSystemMediaTransportControlsSessionManager,
@@ -337,10 +404,13 @@ mod win_impl {
         shutdown: Arc<AtomicBool>,
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
+            type TrackKey = (String, String, String);
+            type RawAnchor = (Option<TrackKey>, MediaPlaybackState, u64);
             let _com = ComGuard::init_mta();
-            let mut cached_key: Option<(String, String, String)> = None;
+            let mut cached_key: Option<TrackKey> = None;
             let mut cached_cover: Option<Arc<(u32, u32, Vec<u8>)>> = None;
             let mut cover_attempts: u8 = 0;
+            let mut last_raw_anchor: Option<RawAnchor> = None;
 
             while !shutdown.load(Ordering::Relaxed) {
                 if !wait_until_active(&active, &gate, &shutdown) {
@@ -351,11 +421,18 @@ mod win_impl {
                     .and_then(|op| op.join());
                 if let Ok(mgr) = mgr_res {
                     if let Some(sess) = pick_best_session(&mgr) {
-                        let status = sess
-                            .GetPlaybackInfo()
-                            .and_then(|p| p.PlaybackStatus())
+                        let pb_info = sess.GetPlaybackInfo().ok();
+                        let status = pb_info
+                            .as_ref()
+                            .and_then(|p| p.PlaybackStatus().ok())
                             .map(map_status)
                             .unwrap_or(MediaPlaybackState::Stopped);
+                        let playback_rate = pb_info
+                            .as_ref()
+                            .and_then(|p| p.PlaybackRate().ok())
+                            .and_then(|r| r.Value().ok())
+                            .filter(|&r| r.is_finite() && r > 0.0 && r <= 4.0)
+                            .unwrap_or(1.0);
 
                         let timeline = sess.GetTimelineProperties().ok();
                         let pos_ms = timeline
@@ -368,6 +445,23 @@ mod win_impl {
                             .and_then(|t| t.EndTime().ok())
                             .map(|ts| (ts.Duration.max(0) as u64) / 10_000)
                             .unwrap_or(0);
+                        let last_updated_100ns = timeline
+                            .as_ref()
+                            .and_then(|t| t.LastUpdatedTime().ok())
+                            .map(|dt| dt.UniversalTime)
+                            .unwrap_or(0);
+                        let now_100ns = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| (d.as_nanos() / 100) as i64 + 116_444_736_000_000_000i64)
+                            .unwrap_or(0);
+                        let effective_pos_ms = compute_smtc_position_ms(
+                            pos_ms,
+                            dur_ms,
+                            status,
+                            last_updated_100ns,
+                            now_100ns,
+                            playback_rate,
+                        );
 
                         if let Ok(props) = sess.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
                             let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
@@ -376,32 +470,53 @@ mod win_impl {
                             let key = (title.clone(), artist.clone(), album.clone());
                             if cached_key.as_ref() != Some(&key) {
                                 cached_cover = read_thumbnail_mosaic(&props);
-                                cached_key = Some(key);
+                                cached_key = Some(key.clone());
                                 cover_attempts = 1;
                             } else if cached_cover.is_none() && cover_attempts < 15 {
                                 cached_cover = read_thumbnail_mosaic(&props);
                                 cover_attempts = cover_attempts.saturating_add(1);
                             }
 
+                            let cur_anchor = (Some(key), status, pos_ms);
+                            let keep_local_clock = last_updated_100ns <= 0
+                                && status == MediaPlaybackState::Playing
+                                && last_raw_anchor.as_ref() == Some(&cur_anchor);
+                            last_raw_anchor = Some(cur_anchor);
+
                             if let Ok(mut g) = shared.lock() {
                                 g.title = title;
                                 g.artist = artist;
                                 g.album = album;
                                 g.status = status;
-                                g.position_ms = pos_ms;
                                 g.duration_ms = dur_ms;
-                                g.position_updated_at = Some(Instant::now());
+                                g.playback_rate = playback_rate;
+                                if !keep_local_clock {
+                                    g.position_ms = effective_pos_ms;
+                                    g.position_updated_at = Some(Instant::now());
+                                }
                                 g.cover_rgba = cached_cover.clone();
                             }
-                        } else if let Ok(mut g) = shared.lock() {
-                            g.status = status;
-                            g.position_ms = pos_ms;
-                            g.duration_ms = dur_ms;
-                            g.position_updated_at = Some(Instant::now());
+                        } else {
+                            let cur_anchor = (cached_key.clone(), status, pos_ms);
+                            let keep_local_clock = last_updated_100ns <= 0
+                                && status == MediaPlaybackState::Playing
+                                && last_raw_anchor.as_ref() == Some(&cur_anchor);
+                            last_raw_anchor = Some(cur_anchor);
+
+                            if let Ok(mut g) = shared.lock() {
+                                g.status = status;
+                                g.duration_ms = dur_ms;
+                                g.playback_rate = playback_rate;
+                                if !keep_local_clock {
+                                    g.position_ms = effective_pos_ms;
+                                    g.position_updated_at = Some(Instant::now());
+                                }
+                            }
                         }
                     } else {
                         cached_key = None;
                         cached_cover = None;
+                        last_raw_anchor = None;
                         if let Ok(mut g) = shared.lock() {
                             g.title.clear();
                             g.artist.clear();
@@ -479,6 +594,20 @@ mod win_impl {
         s
     }
 
+    fn device_friendly_name(dev: &IMMDevice) -> String {
+        const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+            pid: 14,
+        };
+        let Ok(store) = (unsafe { dev.OpenPropertyStore(STGM_READ) }) else {
+            return String::new();
+        };
+        let Ok(val) = (unsafe { store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME) }) else {
+            return String::new();
+        };
+        val.to_string()
+    }
+
     fn pick_active_render_endpoint(
         enumerator: &IMMDeviceEnumerator,
     ) -> windows::core::Result<(IMMDevice, String, f32)> {
@@ -488,6 +617,10 @@ mod win_impl {
             let count = unsafe { collection.GetCount() }.unwrap_or(0);
             for i in 0..count {
                 if let Ok(dev) = unsafe { collection.Item(i) } {
+                    let name = device_friendly_name(&dev);
+                    if is_microphone_endpoint_name(&name) {
+                        continue;
+                    }
                     let peak = unsafe {
                         dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
                             .and_then(|m| m.GetPeakValue())
@@ -525,6 +658,7 @@ mod win_impl {
         let _fmt_guard = CoMemGuard(fmt_ptr);
 
         let Some((sample_rate, channels, sample_fmt)) = inspect_mix_format(fmt_ptr) else {
+            thread::sleep(Duration::from_millis(500));
             return Ok(());
         };
 
@@ -753,5 +887,42 @@ mod tests {
 
         smooth_bars(&mut bars, &[0.0; SPECTRUM_BANDS]);
         assert!(bars[0] < 0.65 && bars[0] > 0.4);
+    }
+
+    #[test]
+    fn test_smtc_position_extrapolates_from_last_updated_time() {
+        let raw_pos_ms = 10_000u64;
+        let duration_ms = 1_200_000u64; // 20:00
+        let t0 = 133_000_000_000_000_000i64;
+        // 14m 50s later -> 10s + 890s = 900s = 15:00
+        let now = t0 + 890_000 * 10_000;
+        assert_eq!(
+            compute_smtc_position_ms(raw_pos_ms, duration_ms, MediaPlaybackState::Playing, t0, now, 1.0),
+            900_000
+        );
+        // At 1.5x speed, clamps to duration_ms
+        assert_eq!(
+            compute_smtc_position_ms(raw_pos_ms, duration_ms, MediaPlaybackState::Playing, t0, now, 1.5),
+            duration_ms
+        );
+        // Paused does not advance past raw_pos_ms
+        assert_eq!(
+            compute_smtc_position_ms(raw_pos_ms, duration_ms, MediaPlaybackState::Paused, t0, now, 1.0),
+            raw_pos_ms
+        );
+    }
+
+    #[test]
+    fn test_is_microphone_endpoint_name() {
+        assert!(is_microphone_endpoint_name(
+            "SteelSeries Sonar - Microphone (SteelSeries Sonar Virtual Audio Device)"
+        ));
+        assert!(is_microphone_endpoint_name("Микрофон (C922 Pro Stream Webcam)"));
+        assert!(!is_microphone_endpoint_name(
+            "SteelSeries Sonar - Aux (SteelSeries Sonar Virtual Audio Device)"
+        ));
+        assert!(!is_microphone_endpoint_name(
+            "SteelSeries Sonar - Media (SteelSeries Sonar Virtual Audio Device)"
+        ));
     }
 }

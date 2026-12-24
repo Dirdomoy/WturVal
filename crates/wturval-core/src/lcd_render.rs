@@ -1304,9 +1304,14 @@ fn truncate_text_to_width(font: Option<&FontRef<'_>>, text: &str, px: f32, max_w
 
 fn format_mm_ss(ms: u64) -> String {
     let total_secs = ms / 1000;
-    let mins = total_secs / 60;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
     let secs = total_secs % 60;
-    format!("{mins:02}:{secs:02}")
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
 }
 
 fn draw_cover_mosaic(pixmap: &mut Pixmap, x0: usize, y0: usize, box_size: usize, cw: u32, ch: u32, rgba: &[u8]) {
@@ -1429,6 +1434,7 @@ fn render_now_playing_pixmap(view: &NowPlayingView) -> Result<Pixmap> {
     let pos_str = format_mm_ss(view.position_ms);
     let dur_str = format_mm_ss(view.duration_ms);
     draw_text_crisp(&mut pixmap, font.as_ref(), &pos_str, 12.0, 142.0, 13.0, [243, 227, 204]);
+    let pos_w = measure_text_width(font.as_ref(), &pos_str, 13.0);
 
     let rx = draw_badge_crisp(
         &mut pixmap,
@@ -1443,7 +1449,7 @@ fn render_now_playing_pixmap(view: &NowPlayingView) -> Result<Pixmap> {
     let dur_x = rx - dur_w - 6.0;
     draw_text_crisp(&mut pixmap, font.as_ref(), &dur_str, dur_x, 142.0, 13.0, [168, 142, 114]);
 
-    let bar_x = 64.0f32;
+    let bar_x = (12.0 + pos_w + 10.0).max(64.0);
     let bar_w_total = (dur_x - 12.0 - bar_x).max(80.0);
     fill_rect(&mut pixmap, bar_x, 135.0, bar_w_total, 6.0, Color::from_rgba8(38, 25, 16, 255));
     if view.duration_ms > 0 {
