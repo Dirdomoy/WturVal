@@ -761,15 +761,7 @@
   display: block;
   text-align: left;
   background: var(--skirt, #180f0a);
-  box-shadow: 0 2.5px 0 #070403, 0 4px 7px rgba(0, 0, 0, 0.55);
-  transition: transform 65ms ease-out, box-shadow 55ms ease-out;
-}
-
-.keycap:active,
-.keycap.pressed {
-  transform: translateY(2.5px);
-  box-shadow: 0 0 0 #070403;
-  transition: none;
+  box-shadow: 0 1px 0 #070403, 0 1.5px 3px rgba(0, 0, 0, 0.45);
 }
 
 .keycap.selected .key-dish {
@@ -777,36 +769,39 @@
   box-shadow: 0 0 0 1px #eccf68, inset 0 1px 0 rgba(255, 246, 200, 0.28);
 }
 
-.keycap.pressed .key-dish {
-  border-color: #4ea89b !important;
-  box-shadow: 0 0 10px rgba(78, 168, 155, 0.55), inset 0 1px 0 rgba(185, 243, 234, 0.32);
-}
-
-.keycap.is-inherited::after,
-.keycap.is-local-override::after,
-.keycap.is-local-disabled::after {
+.keycap.is-inherited .key-dish::after,
+.keycap.is-local-override .key-dish::after,
+.keycap.is-local-disabled .key-dish::after {
   content: '';
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 5px;
-  height: 5px;
+  bottom: calc(5px * var(--ds, 1));
+  right: calc(6px * var(--ds, 1));
+  width: calc(5px * var(--ds, 1));
+  height: calc(5px * var(--ds, 1));
   border-radius: 999px;
   pointer-events: none;
   z-index: 3;
 }
 
-.keycap.is-inherited::after {
+.is-short .keycap.is-inherited .key-dish::after,
+.is-short .keycap.is-local-override .key-dish::after,
+.is-short .keycap.is-local-disabled .key-dish::after {
+  top: calc(9px * var(--ds, 1));
+  right: calc(9px * var(--ds, 1));
+  bottom: auto;
+}
+
+.keycap.is-inherited .key-dish::after {
   background: #4ea89b;
   opacity: 0.72;
 }
 
-.keycap.is-local-override::after {
+.keycap.is-local-override .key-dish::after {
   background: #eccf68;
   box-shadow: 0 0 4px rgba(236, 207, 104, 0.65);
 }
 
-.keycap.is-local-disabled::after {
+.keycap.is-local-disabled .key-dish::after {
   background: #932b35;
 }
 
@@ -835,6 +830,24 @@
   border: 1px solid var(--rim, rgba(130, 88, 62, 0.65));
   color: var(--ink, #f3e3cc);
   box-shadow: inset 0 1px 0 rgba(255, 240, 214, 0.14), inset 0 -2px 4px rgba(0, 0, 0, 0.3);
+  transition: transform 65ms ease-out, box-shadow 55ms ease-out;
+}
+
+.keycap:active .key-dish,
+.keycap.pressed .key-dish {
+  transform: translateY(3px);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45);
+  transition: none;
+}
+
+.is-short .keycap:active .key-dish,
+.is-short .keycap.pressed .key-dish {
+  transform: translateY(calc(4px * var(--ds, 1)));
+}
+
+.keycap.pressed .key-dish {
+  border-color: #4ea89b !important;
+  box-shadow: 0 0 10px rgba(78, 168, 155, 0.55), inset 0 2px 5px rgba(0, 0, 0, 0.4);
 }
 
 .key-idx {
