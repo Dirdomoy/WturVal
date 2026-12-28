@@ -427,32 +427,39 @@ async fn daemon_control(action: String, value: Option<f32>, mode: Option<String>
     .map_err(|e| format!("{e}"))?
 }
 
+fn spawn_daemon_if_not_running() -> Result<bool, String> {
+    if http_local_request("GET", "/status", None, 150).is_some() {
+        return Ok(false);
+    }
+    let exe = find_daemon_binary().ok_or_else(|| {
+        "Не найден wturval-daemon.exe. Соберите его: cargo build --release -p wturval-daemon"
+            .to_string()
+    })?;
+    let mut cmd = std::process::Command::new(&exe);
+    #[cfg(windows)]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        cmd.spawn().or_else(|_| {
+            let mut fallback = std::process::Command::new(&exe);
+            fallback.creation_flags(CREATE_NO_WINDOW);
+            fallback.spawn()
+        })
+    };
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    spawned.map_err(|e| format!("Не удалось запустить {}: {e}", exe.display()))?;
+    Ok(true)
+}
+
 #[tauri::command]
 async fn start_daemon() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        if http_local_request("GET", "/status", None, 150).is_some() {
+        if !spawn_daemon_if_not_running()? {
             return Ok("Демон уже запущен".to_string());
         }
-        let exe = find_daemon_binary().ok_or_else(|| {
-            "Не найден wturval-daemon.exe. Соберите его: cargo build --release -p wturval-daemon"
-                .to_string()
-        })?;
-        let mut cmd = std::process::Command::new(&exe);
-        #[cfg(windows)]
-        let spawned = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
-            cmd.spawn().or_else(|_| {
-                let mut fallback = std::process::Command::new(&exe);
-                fallback.creation_flags(CREATE_NO_WINDOW);
-                fallback.spawn()
-            })
-        };
-        #[cfg(not(windows))]
-        let spawned = cmd.spawn();
-        spawned.map_err(|e| format!("Не удалось запустить {}: {e}", exe.display()))?;
 
         for _ in 0..8 {
             std::thread::sleep(Duration::from_millis(150));
@@ -825,6 +832,12 @@ fn install_integration_sync(target: String, target_path: Option<String>) -> Resu
 
 pub fn run() {
     tauri::Builder::default()
+        .setup(|_app| {
+            std::thread::spawn(|| {
+                let _ = spawn_daemon_if_not_running();
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
@@ -841,13 +854,8 @@ pub fn run() {
             inspect_integrations,
             install_integration,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building WturVal GUI")
-        .run(|_app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                let _ = stop_daemon_sync();
-            }
-        });
+        .run(tauri::generate_context!())
+        .expect("error while running WturVal GUI");
 }
 
 #[cfg(test)]

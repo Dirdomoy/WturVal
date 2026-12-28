@@ -1786,6 +1786,7 @@ fn main() -> Result<()> {
     if cli.no_tray {
         run_daemon_loop(config_path, cfg, snapshot, axes_bus, rx, now_playing, shutdown)?;
     } else {
+        let is_ru = cfg.language.eq_ignore_ascii_case("ru");
         let cfg_path_worker = config_path.clone();
         let worker_shutdown = Arc::clone(&shutdown);
         let worker = thread::spawn(move || {
@@ -1795,7 +1796,7 @@ fn main() -> Result<()> {
                 eprintln!("Daemon worker error: {e}");
             }
         });
-        tray::run_tray_loop(&config_path, tx, shutdown)?;
+        tray::run_tray_loop(&config_path, tx, shutdown, is_ru)?;
         let _ = worker.join();
     }
 

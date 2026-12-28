@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 use crate::ipc::IpcCommand;
 
@@ -48,14 +48,55 @@ pub fn run_tray_loop(
     config_path: &Path,
     tx: Sender<IpcCommand>,
     shutdown: Arc<AtomicBool>,
+    is_ru: bool,
 ) -> Result<()> {
     let menu = Menu::new();
-    let status_item = MenuItem::new("WturVal — Running", false, None);
-    let open_gui_item = MenuItem::new("Open Configurator", true, None);
-    let open_cfg_item = MenuItem::new("Open config.toml", true, None);
-    let reload_item = MenuItem::new("Reload config", true, None);
-    let toggle_led_item = MenuItem::new("Toggle LED ring", true, None);
-    let exit_item = MenuItem::new("Exit", true, None);
+    let status_item = MenuItem::new(
+        if is_ru {
+            "WturVal — работает"
+        } else {
+            "WturVal — Running"
+        },
+        false,
+        None,
+    );
+    let open_gui_item = MenuItem::new(
+        if is_ru {
+            "Открыть WturVal"
+        } else {
+            "Open WturVal"
+        },
+        true,
+        None,
+    );
+    let open_cfg_item = MenuItem::new(
+        if is_ru {
+            "Открыть config.toml"
+        } else {
+            "Open config.toml"
+        },
+        true,
+        None,
+    );
+    let reload_item = MenuItem::new(
+        if is_ru {
+            "Перезагрузить конфиг"
+        } else {
+            "Reload config"
+        },
+        true,
+        None,
+    );
+    let toggle_led_item = MenuItem::new(
+        if is_ru {
+            "Подсветка LED"
+        } else {
+            "Toggle LED ring"
+        },
+        true,
+        None,
+    );
+    let exit_item = MenuItem::new(if is_ru { "Выход" } else { "Exit" }, true, None);
 
     menu.append(&status_item)?;
     menu.append(&PredefinedMenuItem::separator())?;
@@ -68,7 +109,7 @@ pub fn run_tray_loop(
 
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_menu_on_left_click(true)
+        .with_menu_on_left_click(false)
         .with_tooltip("WturVal — SpaceMouse Enterprise")
         .with_icon(build_tray_icon_rgba())
         .build()?;
@@ -78,11 +119,28 @@ pub fn run_tray_loop(
     let reload_id = reload_item.id().clone();
     let led_id = toggle_led_item.id().clone();
     let exit_id = exit_item.id().clone();
-    let rx = MenuEvent::receiver();
+    let menu_rx = MenuEvent::receiver();
+    let tray_rx = TrayIconEvent::receiver();
 
     while !shutdown.load(Ordering::Relaxed) {
         pump_os_messages();
-        while let Ok(ev) = rx.try_recv() {
+        while let Ok(ev) = tray_rx.try_recv() {
+            match ev {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    launch_configurator_or_config(config_path);
+                }
+                _ => {}
+            }
+        }
+        while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == exit_id {
                 shutdown.store(true, Ordering::Relaxed);
                 let _ = tx.send(IpcCommand::Shutdown);
@@ -122,7 +180,49 @@ fn pump_os_messages() {
 #[cfg(not(windows))]
 fn pump_os_messages() {}
 
+#[cfg(windows)]
+fn focus_existing_gui_window() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let wide_title: Vec<u16> = "WturVal — SpaceMouse Enterprise"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide_title.as_ptr());
+        if !hwnd.is_null() {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn focus_existing_gui_window() -> bool {
+    false
+}
+
 pub(crate) fn launch_configurator_or_config(config_path: &Path) {
+    if focus_existing_gui_window() {
+        return;
+    }
+
+    static LAST_SPAWN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+    let lock = LAST_SPAWN.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        let now = Instant::now();
+        if guard.is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(1)) {
+            return;
+        }
+        *guard = Some(now);
+    }
+
     let exe_name = if cfg!(windows) {
         "wturval-gui.exe"
     } else {
