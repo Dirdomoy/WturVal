@@ -1,6 +1,6 @@
 export type OutputMode = 'native3d' | 'emulate2d' | 'disabled';
 
-export type LcdStatusPosition = 'bottom_left' | 'bottom_center' | 'top';
+export type LcdStatusPosition = 'top' | 'top_center';
 
 export type LcdTheme = 'admiralty' | 'classic';
 

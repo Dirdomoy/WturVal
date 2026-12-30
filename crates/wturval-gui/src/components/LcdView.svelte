@@ -425,7 +425,7 @@
         <div>
           <span class="field-label">{t('statusPosLabel')}</span>
           <div class="seg-group w-full">
-            {#each [['bottom_left', t('statusPosBottomLeft')], ['bottom_center', t('statusPosBottomCenter')], ['top', t('statusPosTop')]] as [pos, title]}
+            {#each [['top', t('statusPosTopLeft')], ['top_center', t('statusPosTopCenter')]] as [pos, title]}
               <button
                 type="button"
                 class={['seg-btn flex-1', { active: cfg.lcd.status_position === pos }]}
@@ -482,18 +482,22 @@
       <section class="panel p-4 space-y-4">
         <div class="flex items-center justify-between border-b border-[rgba(130,88,62,0.35)] pb-2">
           <h3 class="serif text-[16px] font-bold text-[#eccf68]">{t('brightnessAndSleep')}</h3>
-          {#if !cfg.lcd.use_hw_pwm}
+          <div class="flex items-center gap-1.5">
             <span class="badge badge-ok">{t('noWhineBadge')}</span>
-          {/if}
+            <HelpTip text={t('quietBrightnessHelp')} />
+          </div>
         </div>
 
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center justify-between gap-2">
           <BrassToggle
-            checked={!cfg.lcd.use_hw_pwm}
-            label={t('quietBrightnessLabel')}
-            ontoggle={(next) => (cfg.lcd.use_hw_pwm = !next)}
+            checked={store.daemon?.led_on ?? false}
+            label={t('puckLedLabel')}
+            disabled={!store.daemon}
+            ontoggle={() => store.sendControl('toggle_led')}
           />
-          <HelpTip text={t('quietBrightnessFullHelp')} />
+          {#if !store.daemon}
+            <span class="text-[11px] text-[var(--text-muted)]">{t('puckLedOfflineHint')}</span>
+          {/if}
         </div>
 
         <div>

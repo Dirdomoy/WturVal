@@ -21,9 +21,10 @@ pub enum OutputMode {
 #[serde(rename_all = "snake_case")]
 pub enum LcdStatusPosition {
     #[default]
-    BottomLeft,
-    BottomCenter,
+    #[serde(alias = "bottom_left")]
     Top,
+    #[serde(alias = "bottom_center")]
+    TopCenter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -77,7 +78,7 @@ impl Default for LcdConfig {
             hw_brightness: 100,
             idle_sleep_secs: 600,
             idle_turn_off_led: true,
-            status_position: LcdStatusPosition::BottomLeft,
+            status_position: LcdStatusPosition::Top,
             theme: LcdTheme::Admiralty,
             wave_fps: 5,
             media_fps: 10,
@@ -1060,5 +1061,20 @@ key = "E"
             parsed.profiles[0].layers[0].bindings.get(&Button::V1),
             cfg.profiles[0].layers[0].bindings.get(&Button::V1)
         );
+    }
+
+    #[test]
+    fn test_legacy_status_position_aliases() {
+        let mut cfg = AppConfig::default_starter();
+        cfg.lcd.status_position = LcdStatusPosition::TopCenter;
+        let toml_text = cfg.to_toml_string().unwrap();
+
+        let legacy_left = toml_text.replacen("status_position = \"top_center\"", "status_position = \"bottom_left\"", 1);
+        let parsed_left = AppConfig::from_toml_str(&legacy_left).unwrap();
+        assert_eq!(parsed_left.lcd.status_position, LcdStatusPosition::Top);
+
+        let legacy_center = toml_text.replacen("status_position = \"top_center\"", "status_position = \"bottom_center\"", 1);
+        let parsed_center = AppConfig::from_toml_str(&legacy_center).unwrap();
+        assert_eq!(parsed_center.lcd.status_position, LcdStatusPosition::TopCenter);
     }
 }

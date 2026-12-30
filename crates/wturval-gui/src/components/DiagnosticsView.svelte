@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
   import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
@@ -92,12 +91,6 @@
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
-      <BrassToggle
-        checked={d?.led_on ?? false}
-        label={t('ledLabel')}
-        disabled={!d}
-        ontoggle={() => store.sendControl('toggle_led')}
-      />
       <button type="button" class="btn-secondary" disabled={!d} onclick={() => store.sendControl('next_layer')}>
         {t('actionNextLayer')}
       </button>
@@ -219,7 +212,7 @@
       <span class={d?.lock_translation ? 'badge badge-danger' : 'badge badge-muted'}>T-LOCK</span>
       <span class={d?.dominant_axis ? 'badge badge-accent' : 'badge badge-muted'}>DOM</span>
       <span class="badge badge-muted mono">
-        Silent PWM: {d ? `${Math.round(d.soft_brightness * 100)}%` : '—'}
+        {t('screenBrightness')}: {d ? `${Math.round(d.soft_brightness * 100)}%` : '—'}
       </span>
       <span class="badge badge-muted">{t('diagModeBadge', { phase: formatIdlePhase(d?.idle_phase) })}</span>
     </div>

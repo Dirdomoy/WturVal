@@ -205,11 +205,13 @@ fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: Color) 
 }
 
 fn blend_pixel(pixmap: &mut Pixmap, x: i32, y: i32, rgb: [u8; 3], alpha: f32) {
-    if x < 0 || y < 0 || x >= LCD_WIDTH as i32 || y >= LCD_HEIGHT as i32 || alpha <= 0.0 {
+    let w = pixmap.width() as i32;
+    let h = pixmap.height() as i32;
+    if x < 0 || y < 0 || x >= w || y >= h || alpha <= 0.0 {
         return;
     }
     let a = alpha.clamp(0.0, 1.0);
-    let idx = ((y as usize) * LCD_WIDTH + (x as usize)) * 4;
+    let idx = ((y as usize) * (w as usize) + (x as usize)) * 4;
     let data = pixmap.data_mut();
     for c in 0..3 {
         let bg = data[idx + c] as f32;
@@ -217,6 +219,48 @@ fn blend_pixel(pixmap: &mut Pixmap, x: i32, y: i32, rgb: [u8; 3], alpha: f32) {
         data[idx + c] = (bg * (1.0 - a) + fg * a).round().clamp(0.0, 255.0) as u8;
     }
     data[idx + 3] = 255;
+}
+
+fn fit_text_to_width(font: Option<&FontRef<'_>>, text: &str, px: f32, max_w: f32) -> String {
+    if measure_text_width(font, text, px) <= max_w {
+        return text.to_string();
+    }
+    if max_w < px * 0.6 {
+        return String::new();
+    }
+    let mut s: String = text.chars().collect();
+    while !s.is_empty() {
+        s.pop();
+        let candidate = if s.is_empty() {
+            "…".to_string()
+        } else {
+            format!("{s}…")
+        };
+        if measure_text_width(font, &candidate, px) <= max_w {
+            return candidate;
+        }
+    }
+    String::new()
+}
+
+fn compute_status_title_layout(
+    font: Option<&FontRef<'_>>,
+    title: &str,
+    px: f32,
+    pos: LcdStatusPosition,
+    badges_left_x: f32,
+) -> (String, f32) {
+    let max_right = (badges_left_x - 8.0).max(10.0);
+    let avail_w = (max_right - 10.0).max(0.0);
+    let fitted = fit_text_to_width(font, title, px, avail_w);
+    let w = measure_text_width(font, &fitted, px);
+    let x = match pos {
+        LcdStatusPosition::Top => 10.0,
+        LcdStatusPosition::TopCenter => (((LCD_WIDTH as f32) - w) * 0.5)
+            .min(max_right - w)
+            .max(10.0),
+    };
+    (fitted, x)
 }
 
 fn measure_text_width(font: Option<&FontRef<'_>>, text: &str, px: f32) -> f32 {
@@ -641,10 +685,7 @@ fn render_admiralty_pixmap(
     let row_gap = 6.0f32;
     let left_x0 = 8.0f32;
     let right_x0 = 329.0f32;
-    let (top_y0, bar_y, sep_y) = match lcd_cfg.status_position {
-        LcdStatusPosition::Top => (30.0f32, 0.0f32, 25.0f32),
-        LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => (4.0f32, 125.0f32, 125.0f32),
-    };
+    let (top_y0, bar_y, sep_y) = (30.0f32, 0.0f32, 25.0f32);
 
     let show_buoy = lcd_cfg.cell_num_px >= 1.0;
     let num_px = lcd_cfg.cell_num_px.clamp(6.0, 18.0);
@@ -818,31 +859,7 @@ fn render_admiralty_pixmap(
         Color::from_rgba8(82, 71, 37, 255),
     );
 
-    let title = format!(
-        "{}  •  {} ({}/{})",
-        status.profile_name,
-        status.layer_name,
-        status.layer_index + 1,
-        status.layer_count.max(1)
-    );
-    let title_x = match lcd_cfg.status_position {
-        LcdStatusPosition::BottomCenter => {
-            let w = measure_text_width(font.as_ref(), &title, 14.0);
-            ((LCD_WIDTH as f32) - w) * 0.5
-        }
-        LcdStatusPosition::BottomLeft | LcdStatusPosition::Top => 10.0,
-    };
-    draw_text_crisp(
-        &mut pixmap,
-        font.as_ref(),
-        &title,
-        title_x.max(10.0),
-        bar_y + 17.0,
-        14.0,
-        [243, 227, 204], // #F3E3CC parchment
-    );
-
-    // Right-aligned Admiralty status badges
+    // Right-aligned Admiralty status badges first so the title never overlaps them
     let mut rx = (LCD_WIDTH as f32) - 8.0;
     let badge_y = bar_y + 3.0;
     let (led_bg, led_fg) = if status.led_on {
@@ -891,7 +908,7 @@ fn render_admiralty_pixmap(
         );
     }
     if status.lock_rotation {
-        draw_badge_crisp(
+        rx = draw_badge_crisp(
             &mut pixmap,
             font.as_ref(),
             rx,
@@ -901,6 +918,31 @@ fn render_admiralty_pixmap(
             [255, 242, 232],
         );
     }
+
+    let badges_left_x = rx + 5.0;
+    let title = format!(
+        "{}  •  {} ({}/{})",
+        status.profile_name,
+        status.layer_name,
+        status.layer_index + 1,
+        status.layer_count.max(1)
+    );
+    let (fitted_title, title_x) = compute_status_title_layout(
+        font.as_ref(),
+        &title,
+        14.0,
+        lcd_cfg.status_position,
+        badges_left_x,
+    );
+    draw_text_crisp(
+        &mut pixmap,
+        font.as_ref(),
+        &fitted_title,
+        title_x,
+        bar_y + 17.0,
+        14.0,
+        [243, 227, 204], // #F3E3CC parchment
+    );
 
     Ok(pixmap)
 }
@@ -937,10 +979,7 @@ fn render_classic_pixmap(
     let row_gap = 6.0f32;
     let left_x0 = 8.0f32;
     let right_x0 = 329.0f32;
-    let (top_y0, bar_y, sep_y) = match lcd_cfg.status_position {
-        LcdStatusPosition::Top => (30.0f32, 0.0f32, 25.0f32),
-        LcdStatusPosition::BottomLeft | LcdStatusPosition::BottomCenter => (4.0f32, 125.0f32, 124.0f32),
-    };
+    let (top_y0, bar_y, sep_y) = (30.0f32, 0.0f32, 25.0f32);
     let num_px = lcd_cfg.cell_num_px.clamp(9.0, 18.0);
     let base_label_px = lcd_cfg.cell_label_px.clamp(10.0, 24.0);
 
@@ -1053,31 +1092,7 @@ fn render_classic_pixmap(
         Color::from_rgba8(14, 16, 22, 255),
     );
 
-    let title = format!(
-        "{}  •  {} ({}/{})",
-        status.profile_name,
-        status.layer_name,
-        status.layer_index + 1,
-        status.layer_count.max(1)
-    );
-    let title_x = match lcd_cfg.status_position {
-        LcdStatusPosition::BottomCenter => {
-            let w = measure_text_width(font.as_ref(), &title, 14.0);
-            ((LCD_WIDTH as f32) - w) * 0.5
-        }
-        LcdStatusPosition::BottomLeft | LcdStatusPosition::Top => 10.0,
-    };
-    draw_text(
-        &mut pixmap,
-        font.as_ref(),
-        &title,
-        title_x.max(10.0),
-        bar_y + 17.0,
-        14.0,
-        [235, 240, 248],
-    );
-
-    // Right-aligned status badges
+    // Right-aligned status badges first so the title never overlaps them
     let mut rx = (LCD_WIDTH as f32) - 8.0;
     let badge_y = bar_y + 3.0;
     let led_bg = if status.led_on {
@@ -1126,7 +1141,7 @@ fn render_classic_pixmap(
         );
     }
     if status.lock_rotation {
-        draw_badge(
+        rx = draw_badge(
             &mut pixmap,
             font.as_ref(),
             rx,
@@ -1136,6 +1151,31 @@ fn render_classic_pixmap(
             [255, 232, 232],
         );
     }
+
+    let badges_left_x = rx + 5.0;
+    let title = format!(
+        "{}  •  {} ({}/{})",
+        status.profile_name,
+        status.layer_name,
+        status.layer_index + 1,
+        status.layer_count.max(1)
+    );
+    let (fitted_title, title_x) = compute_status_title_layout(
+        font.as_ref(),
+        &title,
+        14.0,
+        lcd_cfg.status_position,
+        badges_left_x,
+    );
+    draw_text(
+        &mut pixmap,
+        font.as_ref(),
+        &fitted_title,
+        title_x,
+        bar_y + 17.0,
+        14.0,
+        [235, 240, 248],
+    );
 
     Ok(pixmap)
 }
@@ -1559,6 +1599,93 @@ pub fn render_text_widget(
     Ok(pixmap_to_bgr565(&pixmap, soft_brightness))
 }
 
+/// Renders a floating Admiralty v7 layer-switch OSD toast into premultiplied BGRA bytes
+/// with transparent rounded corners for Win32 `UpdateLayeredWindow`.
+pub fn render_osd_toast_bgra(
+    profile: &str,
+    layer: &str,
+    badge: &str,
+    is_global_overlay: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let font_bytes = load_system_font_bytes();
+    let font = font_bytes
+        .as_deref()
+        .and_then(|b| FontRef::try_from_slice(b).ok());
+
+    let badge_w = measure_text_width(font.as_ref(), badge, 12.0) + 14.0;
+    let prof_w = measure_text_width(font.as_ref(), profile, 13.0);
+    let layer_w = measure_text_width(font.as_ref(), layer, 18.0);
+    let text_w = prof_w.max(layer_w);
+    let w = ((26.0 + text_w + 14.0 + badge_w + 14.0).ceil() as u32).clamp(240, 380);
+    let h = 66u32;
+
+    let mut pixmap = Pixmap::new(w, h)?;
+    let accent = if is_global_overlay {
+        Color::from_rgba8(78, 168, 155, 235) // #4EA89B patina
+    } else {
+        Color::from_rgba8(236, 207, 104, 235) // #ECCF68 brass
+    };
+    fill_rounded_rect(&mut pixmap, 0.0, 0.0, w as f32, h as f32, 12.0, accent);
+    fill_rounded_rect(
+        &mut pixmap,
+        1.5,
+        1.5,
+        (w as f32) - 3.0,
+        (h as f32) - 3.0,
+        10.5,
+        Color::from_rgba8(20, 13, 9, 242), // #140D09 dark mahogany
+    );
+    fill_rounded_rect(&mut pixmap, 12.0, 14.0, 3.5, 38.0, 1.75, accent);
+
+    let (badge_bg, badge_fg) = if is_global_overlay {
+        (Color::from_rgba8(29, 57, 53, 255), [155, 228, 217])
+    } else {
+        (Color::from_rgba8(42, 28, 18, 255), [236, 207, 104])
+    };
+    let next_x = draw_badge(
+        &mut pixmap,
+        font.as_ref(),
+        (w as f32) - 12.0,
+        24.0,
+        badge,
+        badge_bg,
+        badge_fg,
+    );
+    let badge_left_x = next_x + 5.0;
+    let avail_w = (badge_left_x - 36.0).max(80.0);
+
+    let fitted_profile = fit_text_to_width(font.as_ref(), profile, 13.0, avail_w);
+    let fitted_layer = fit_text_to_width(font.as_ref(), layer, 18.0, avail_w);
+    draw_text(
+        &mut pixmap,
+        font.as_ref(),
+        &fitted_profile,
+        26.0,
+        26.0,
+        13.0,
+        [254, 188, 144], // #FEBC90 warm peach
+    );
+    draw_text(
+        &mut pixmap,
+        font.as_ref(),
+        &fitted_layer,
+        26.0,
+        49.0,
+        18.0,
+        [243, 227, 204], // #F3E3CC parchment
+    );
+
+    let rgba = pixmap.data();
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
+    }
+    Some((w, h, bgra))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1609,11 +1736,7 @@ mod tests {
         let status = hud_status_from_profile(profile, 0, true);
         let cells = cells_from_layer(&profile.layers[0]);
 
-        for pos in [
-            LcdStatusPosition::BottomLeft,
-            LcdStatusPosition::BottomCenter,
-            LcdStatusPosition::Top,
-        ] {
+        for pos in [LcdStatusPosition::Top, LcdStatusPosition::TopCenter] {
             let lcd_cfg = LcdConfig {
                 status_position: pos,
                 cell_label_px: 16.0,
@@ -1664,7 +1787,7 @@ mod tests {
             theme: LcdTheme::Admiralty,
             cell_label_px: 18.0,
             cell_num_px: 16.0,
-            status_position: LcdStatusPosition::BottomCenter,
+            status_position: LcdStatusPosition::TopCenter,
             ..LcdConfig::default()
         };
         let mut min_len = usize::MAX;
@@ -1808,5 +1931,40 @@ mod tests {
                 "NowPlaying Z_FIXED payload should be < 14000 bytes, got {payload_len}"
             );
         }
+    }
+
+    #[test]
+    fn test_compute_status_title_layout_never_overlaps_badges() {
+        let font_bytes = load_system_font_bytes();
+        let font = font_bytes
+            .as_deref()
+            .and_then(|b| FontRef::try_from_slice(b).ok());
+        let long_title = "Very Long Application Profile Name  •  Global: Sculpting Layer (2/4)";
+        let badges_left_x = 410.0;
+        for pos in [LcdStatusPosition::Top, LcdStatusPosition::TopCenter] {
+            let (fitted, x) =
+                compute_status_title_layout(font.as_ref(), long_title, 14.0, pos, badges_left_x);
+            let w = measure_text_width(font.as_ref(), &fitted, 14.0);
+            assert!(x >= 10.0);
+            assert!(
+                x + w <= badges_left_x - 8.0 + 0.5,
+                "title right edge {} overlapped badge left {} for {pos:?}",
+                x + w,
+                badges_left_x
+            );
+        }
+    }
+
+    #[test]
+    fn test_render_osd_toast_bgra_layout() {
+        let (w, h, bgra) = render_osd_toast_bgra("Plasticity", "Layer 2", "2/3", false).unwrap();
+        assert!((240..=380).contains(&w));
+        assert_eq!(h, 66);
+        assert_eq!(bgra.len(), (w * h * 4) as usize);
+        // Top-left corner outside rounded rect must be transparent
+        assert_eq!(bgra[3], 0);
+        // Interior center pixel must be opaque
+        let mid = (((h / 2) * w + (w / 2)) * 4) as usize;
+        assert!(bgra[mid + 3] > 200);
     }
 }

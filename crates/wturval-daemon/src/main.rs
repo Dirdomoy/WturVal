@@ -3,6 +3,7 @@ mod input;
 mod ipc;
 mod media;
 mod now_playing;
+mod osd;
 mod tray;
 mod window;
 
@@ -859,6 +860,57 @@ fn action_allowed_while_gui_focused(action: &Action) -> bool {
     )
 }
 
+fn layer_osd_request(state: &DaemonState) -> osd::OsdRequest {
+    let profile = state.profile_mut_and_layer().0;
+    if let Some(g_l) = state.global_overlay_layer {
+        let g_prof = state.cfg.global_profile();
+        let g_count = g_prof.layers.len().max(1);
+        let g_idx = g_l.min(g_count - 1);
+        let g_name = g_prof
+            .layers
+            .get(g_idx)
+            .map(|l| l.name.as_str())
+            .unwrap_or("Layer");
+        osd::OsdRequest {
+            profile: profile.name.clone(),
+            layer: format!("Global: {g_name}"),
+            badge: "GLOBAL".to_string(),
+            is_global_overlay: true,
+        }
+    } else {
+        let count = profile.layers.len().max(1);
+        let idx = state.layer_idx.min(count - 1);
+        let layer_name = profile
+            .layers
+            .get(idx)
+            .map(|l| l.name.as_str())
+            .unwrap_or("Layer");
+        osd::OsdRequest {
+            profile: profile.name.clone(),
+            layer: layer_name.to_string(),
+            badge: format!("{}/{}", idx + 1, count),
+            is_global_overlay: false,
+        }
+    }
+}
+
+fn wake_idle_for_ipc(
+    idle_mgr: &mut IdleManager,
+    state: &mut DaemonState,
+    media_player: &mut Option<MediaPlayer>,
+    now_playing: &NowPlayingMonitor,
+    now: Instant,
+) {
+    if matches!(idle_mgr.on_activity(now), IdleTransition::WakeUp) {
+        *media_player = None;
+        if matches!(state.display_override, DisplayOverride::Screensaver(_)) {
+            state.display_override = DisplayOverride::None;
+        }
+        now_playing.set_active(state.lcd_mode == LcdMode::Media);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_action(
     action: &Action,
     state: &mut DaemonState,
@@ -867,6 +919,7 @@ fn handle_action(
     lcd_worker: &LcdWorker,
     wave_phase: f32,
     now_playing: &NowPlayingMonitor,
+    osd: &osd::OsdNotifier,
 ) {
     match action {
         Action::None => {}
@@ -879,6 +932,7 @@ fn handle_action(
             now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
             apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+            osd.show(layer_osd_request(state));
         }
         Action::SwitchLayer { index } => {
             state.global_overlay_layer = None;
@@ -888,6 +942,7 @@ fn handle_action(
             now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
             apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+            osd.show(layer_osd_request(state));
         }
         Action::ToggleGlobalLayer { index } => {
             let g_len = state.cfg.global_profile().layers.len().max(1);
@@ -906,6 +961,7 @@ fn handle_action(
             now_playing.set_active(false);
             state.display_override = DisplayOverride::None;
             apply_lcd_frame(state, hid, lcd_worker, false, wave_phase, now_playing);
+            osd.show(layer_osd_request(state));
         }
         Action::ToggleLcdMode { mode } => {
             state.lcd_mode = if state.lcd_mode == *mode {
@@ -1043,6 +1099,7 @@ fn run_daemon_loop(
 
     let mut hid: Option<HidController> = None;
     let lcd_worker = LcdWorker::spawn(Arc::clone(&shutdown));
+    let osd = osd::OsdNotifier::spawn(Arc::clone(&shutdown));
     let mut last_lcd_tel_gen = 0u64;
     let mut last_lcd_connected = false;
     let mut last_reconnect = Instant::now() - Duration::from_secs(5);
@@ -1115,6 +1172,7 @@ fn run_daemon_loop(
                     snapshot_dirty = true;
                 }
                 IpcCommand::ClearWidget => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     media_player = None;
                     state.display_override = DisplayOverride::None;
                     apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
@@ -1122,6 +1180,7 @@ fn run_daemon_loop(
                 }
                 IpcCommand::ReloadConfig => {
                     if let Ok(new_cfg) = AppConfig::load_or_create(&state.config_path) {
+                        wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                         tracker.set_long_press_ms(new_cfg.long_press_ms);
                         idle_mgr.reload_slides(&new_cfg.screensaver);
                         if let DisplayOverride::Screensaver(ref active_path) = state.display_override {
@@ -1155,11 +1214,13 @@ fn run_daemon_loop(
                     }
                 }
                 IpcCommand::ToggleLed => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     state.led_on = !state.led_on;
                     apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     snapshot_dirty = true;
                 }
                 IpcCommand::NextLayer => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     media_player = None;
                     if state.global_overlay_layer.take().is_none() {
                         let len = state.profile_mut_and_layer().0.layers.len().max(1);
@@ -1169,9 +1230,11 @@ fn run_daemon_loop(
                     now_playing.set_active(false);
                     state.display_override = DisplayOverride::None;
                     apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
+                    osd.show(layer_osd_request(&state));
                     snapshot_dirty = true;
                 }
                 IpcCommand::SetLcdMode(mode) => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     media_player = None;
                     state.lcd_mode = mode;
                     state.display_override = DisplayOverride::None;
@@ -1181,6 +1244,7 @@ fn run_daemon_loop(
                     snapshot_dirty = true;
                 }
                 IpcCommand::CycleLcdMode => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     media_player = None;
                     state.lcd_mode = match state.lcd_mode {
                         LcdMode::Keys => LcdMode::Media,
@@ -1193,6 +1257,7 @@ fn run_daemon_loop(
                     snapshot_dirty = true;
                 }
                 IpcCommand::SetSoftBrightness(val) => {
+                    wake_idle_for_ipc(&mut idle_mgr, &mut state, &mut media_player, &now_playing, now);
                     state.soft_brightness = val.clamp(0.05, 1.0);
                     if media_player.is_none() {
                         last_media_sig = None;
@@ -1420,6 +1485,7 @@ fn run_daemon_loop(
                                         &lcd_worker,
                                         wave_phase,
                                         &now_playing,
+                                        &osd,
                                     );
                                     snapshot_dirty = true;
                                 }
@@ -1493,6 +1559,7 @@ fn run_daemon_loop(
                             &lcd_worker,
                             wave_phase,
                             &now_playing,
+                            &osd,
                         );
                         snapshot_dirty = true;
                     }
@@ -2030,6 +2097,8 @@ mod tests {
         assert!(state.on_foreground_process("Plasticity.exe"));
         assert_eq!(state.profile_mut_and_layer().0.name, "Plasticity");
 
+        let osd = crate::osd::OsdNotifier::spawn(std::sync::Arc::clone(&shutdown));
+
         // ToggleGlobalLayer(1) enters Global Layer 2 overlay while keeping Plasticity 6DoF
         super::handle_action(
             &wturval_core::config::Action::ToggleGlobalLayer { index: 1 },
@@ -2039,8 +2108,14 @@ mod tests {
             &lcd_worker,
             0.0,
             &now_playing,
+            &osd,
         );
         assert_eq!(state.global_overlay_layer, Some(1));
+        let ov_osd = super::layer_osd_request(&state);
+        assert!(ov_osd.is_global_overlay);
+        assert_eq!(ov_osd.badge, "GLOBAL");
+        assert!(ov_osd.layer.starts_with("Global: "));
+
         let eff = state.effective_axis_cfg();
         assert!((eff.deadzone - 0.11).abs() < 1e-6);
         assert!((eff.global_speed - 1.6).abs() < 1e-6);
@@ -2054,9 +2129,13 @@ mod tests {
             &lcd_worker,
             0.0,
             &now_playing,
+            &osd,
         );
         assert_eq!(state.global_overlay_layer, None);
         assert_eq!(state.layer_idx, 0);
+        let norm_osd = super::layer_osd_request(&state);
+        assert!(!norm_osd.is_global_overlay);
+        assert_eq!(norm_osd.profile, "Plasticity");
 
         // On Global profile itself, ToggleGlobalLayer switches layer_idx directly
         assert!(state.on_foreground_process("notepad.exe"));
@@ -2068,6 +2147,7 @@ mod tests {
             &lcd_worker,
             0.0,
             &now_playing,
+            &osd,
         );
         assert_eq!(state.global_overlay_layer, None);
         assert_eq!(state.layer_idx, 1);
@@ -2075,5 +2155,38 @@ mod tests {
         shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
         now_playing.shutdown();
         lcd_worker.shutdown();
+    }
+
+    #[test]
+    fn test_wake_idle_for_ipc_resets_sleeping_to_active() {
+        let t0 = std::time::Instant::now();
+        let cfg = wturval_core::config::AppConfig::default_starter();
+        let mut state = super::DaemonState::new(std::path::PathBuf::from("test.toml"), cfg);
+        let mut idle_mgr = crate::idle::IdleManager::new(t0, &state.cfg.screensaver);
+        let lcd_cfg = wturval_core::config::LcdConfig {
+            idle_sleep_secs: 10,
+            ..Default::default()
+        };
+        let tr = idle_mgr.tick(
+            t0 + std::time::Duration::from_secs(15),
+            &lcd_cfg,
+            &state.cfg.screensaver,
+        );
+        assert!(matches!(tr, crate::idle::IdleTransition::EnterSleep { .. }));
+        assert_eq!(idle_mgr.phase(), crate::idle::IdlePhase::Sleeping);
+
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let now_playing = crate::now_playing::NowPlayingMonitor::spawn(std::sync::Arc::clone(&shutdown));
+        let mut media_player = None;
+        super::wake_idle_for_ipc(
+            &mut idle_mgr,
+            &mut state,
+            &mut media_player,
+            &now_playing,
+            t0 + std::time::Duration::from_secs(16),
+        );
+        assert_eq!(idle_mgr.phase(), crate::idle::IdlePhase::Active);
+        shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        now_playing.shutdown();
     }
 }

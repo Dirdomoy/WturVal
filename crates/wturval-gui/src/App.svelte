@@ -2,7 +2,6 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onDestroy, onMount } from 'svelte';
   import AxesView from './components/AxesView.svelte';
-  import BrassToggle from './components/BrassToggle.svelte';
   import ButtonsView from './components/ButtonsView.svelte';
   import DiagnosticsView from './components/DiagnosticsView.svelte';
   import HelpTip from './components/HelpTip.svelte';
@@ -38,8 +37,6 @@
   let isMaximized = $state(false);
   let alive = true;
   let unlistenResize: (() => void) | null = null;
-
-  const silentPwmOn = $derived(store.config ? !store.config.lcd.use_hw_pwm : true);
 
   onMount(() => {
     void store.init();
@@ -398,21 +395,8 @@
         </div>
       {/if}
 
-      <!-- Bottom Silent PWM toggle + Save bar -->
+      <!-- Save bar -->
       <div class="mt-auto pt-3 border-t border-[rgba(130,88,62,0.35)] space-y-3">
-        {#if store.config}
-          <div class="flex items-center gap-1.5">
-            <BrassToggle
-              checked={silentPwmOn}
-              label={t('quietBrightness')}
-              ontoggle={(next) => {
-                if (store.config) store.config.lcd.use_hw_pwm = !next;
-              }}
-            />
-            <HelpTip text={t('quietBrightnessHelp')} />
-          </div>
-        {/if}
-
         <div class="space-y-1.5">
           {#if store.dirty}
             <div class="text-[11px] text-[#febc90]">{t('unsavedChanges')}</div>
