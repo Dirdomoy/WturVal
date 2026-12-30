@@ -34,6 +34,10 @@
   const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   let addingProfile = $state(false);
   let newProfileName = $state('');
+  let renamingProfile = $state(false);
+  let renameProfileValue = $state('');
+  let renamingLayer = $state(false);
+  let renameLayerValue = $state('');
   let isMaximized = $state(false);
   let alive = true;
   let unlistenResize: (() => void) | null = null;
@@ -102,6 +106,40 @@
     store.addProfile(clean);
     newProfileName = '';
     addingProfile = false;
+  }
+
+  function startRenameProfile(): void {
+    if (!store.activeProfile || store.isGlobalProfile) return;
+    addingProfile = false;
+    renamingProfile = true;
+    renameProfileValue = store.activeProfile.name;
+  }
+
+  function confirmRenameProfile(): void {
+    store.renameActiveProfile(renameProfileValue);
+    renamingProfile = false;
+  }
+
+  function startRenameLayer(): void {
+    if (!store.activeLayer) return;
+    renamingLayer = true;
+    renameLayerValue = store.activeLayer.name;
+  }
+
+  function confirmRenameLayer(): void {
+    store.renameActiveLayer(renameLayerValue);
+    renamingLayer = false;
+  }
+
+  function selectProfileRow(idx: number): void {
+    renamingProfile = false;
+    renamingLayer = false;
+    store.selectProfile(idx);
+  }
+
+  function selectLayerPill(idx: number): void {
+    renamingLayer = false;
+    store.selectLayer(idx);
   }
 
   function profileModeLabel(mode: string): string {
@@ -291,14 +329,30 @@
         <div class="pt-2.5 border-t border-[rgba(130,88,62,0.35)] flex flex-col gap-2">
           <div class="flex items-center justify-between">
             <span class="text-[12px] font-semibold text-[#febc90]">{t('profiles')}</span>
-            <div class="flex gap-1.5">
+            <div class="flex items-center gap-1.5">
               <button
                 type="button"
                 class="text-[11px] text-[#eccf68] hover:underline"
-                onclick={() => (addingProfile = !addingProfile)}
+                onclick={() => {
+                  renamingProfile = false;
+                  addingProfile = !addingProfile;
+                }}
               >
                 {addingProfile ? t('cancel') : t('newProfileBtn')}
               </button>
+              {#if !store.isGlobalProfile}
+                <button
+                  type="button"
+                  class="text-[var(--text-muted)] hover:text-[#eccf68] p-0.5 leading-none"
+                  title={t('renameProfileTitle')}
+                  aria-label={t('renameProfileTitle')}
+                  onclick={startRenameProfile}
+                >
+                  <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8.5 1.8l1.7 1.7-6.3 6.3-2.2.5.5-2.2z" />
+                  </svg>
+                </button>
+              {/if}
               {#if store.config.profiles.length > 1 && !store.isGlobalProfile}
                 <button
                   type="button"
@@ -317,7 +371,12 @@
               <button
                 type="button"
                 class={['prof-btn', { active: store.profileIdx === idx }]}
-                onclick={() => store.selectProfile(idx)}
+                title={idx === store.globalProfileIndex ? t('globalBadge') : t('doubleClickRenameHint')}
+                onclick={() => selectProfileRow(idx)}
+                ondblclick={() => {
+                  selectProfileRow(idx);
+                  startRenameProfile();
+                }}
               >
                 <span class="inline-flex items-center gap-1.5 truncate">
                   {#if idx === store.globalProfileIndex}
@@ -349,6 +408,33 @@
             </div>
           {/if}
 
+          {#if renamingProfile}
+            <div class="flex gap-1 pt-1">
+              <input
+                class="field py-1 text-[12px] flex-1 min-w-0"
+                type="text"
+                maxlength="32"
+                placeholder={t('profileNamePlaceholder')}
+                bind:value={renameProfileValue}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') confirmRenameProfile();
+                  else if (e.key === 'Escape') renamingProfile = false;
+                }}
+              />
+              <button type="button" class="btn-primary py-1 px-2 text-[11.5px]" onclick={confirmRenameProfile}>
+                {t('ok')}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary py-1 px-1.5 text-[11.5px]"
+                title={t('cancel')}
+                onclick={() => (renamingProfile = false)}
+              >
+                ×
+              </button>
+            </div>
+          {/if}
+
           {#if store.activeProfile}
             <div class="pt-2 border-t border-[rgba(130,88,62,0.28)] space-y-1.5">
               <div class="flex items-center justify-between">
@@ -356,13 +442,27 @@
                   <span class="text-[11.5px] font-semibold text-[#febc90]">{t('layer')}</span>
                   <HelpTip text={t('layerHelp')} />
                 </span>
-                <div class="flex gap-1.5">
+                <div class="flex items-center gap-1.5">
                   <button
                     type="button"
                     class="text-[11px] text-[#eccf68] hover:underline"
-                    onclick={() => store.addLayer()}
+                    onclick={() => {
+                      renamingLayer = false;
+                      store.addLayer();
+                    }}
                   >
                     {t('addLayerBtn')}
+                  </button>
+                  <button
+                    type="button"
+                    class="text-[var(--text-muted)] hover:text-[#eccf68] p-0.5 leading-none"
+                    title={t('renameLayerTitle')}
+                    aria-label={t('renameLayerTitle')}
+                    onclick={startRenameLayer}
+                  >
+                    <svg viewBox="0 0 12 12" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M8.5 1.8l1.7 1.7-6.3 6.3-2.2.5.5-2.2z" />
+                    </svg>
                   </button>
                   {#if store.activeProfile.layers.length > 1}
                     <button
@@ -384,12 +484,43 @@
                     style:background={store.layerIdx === idx ? 'rgba(63, 43, 29, 0.78)' : 'rgba(12, 7, 4, 0.5)'}
                     style:border-color={store.layerIdx === idx ? '#eccf68' : 'rgba(130, 88, 62, 0.35)'}
                     style:color={store.layerIdx === idx ? '#fae59b' : '#ccb598'}
-                    onclick={() => store.selectLayer(idx)}
+                    title={t('doubleClickRenameHint')}
+                    onclick={() => selectLayerPill(idx)}
+                    ondblclick={() => {
+                      selectLayerPill(idx);
+                      startRenameLayer();
+                    }}
                   >
                     {l.name}
                   </button>
                 {/each}
               </div>
+              {#if renamingLayer}
+                <div class="flex gap-1 pt-1">
+                  <input
+                    class="field py-1 text-[12px] flex-1 min-w-0"
+                    type="text"
+                    maxlength="32"
+                    placeholder={t('layerNamePlaceholder')}
+                    bind:value={renameLayerValue}
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') confirmRenameLayer();
+                      else if (e.key === 'Escape') renamingLayer = false;
+                    }}
+                  />
+                  <button type="button" class="btn-primary py-1 px-2 text-[11.5px]" onclick={confirmRenameLayer}>
+                    {t('ok')}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary py-1 px-1.5 text-[11.5px]"
+                    title={t('cancel')}
+                    onclick={() => (renamingLayer = false)}
+                  >
+                    ×
+                  </button>
+                </div>
+              {/if}
             </div>
           {/if}
         </div>

@@ -767,6 +767,14 @@ export class AppStore {
     this.schedulePreview(0);
   }
 
+  renameActiveProfile(name: string): void {
+    if (!this.activeProfile || this.isGlobalProfile) return;
+    const clean = name.trim();
+    if (!clean) return;
+    this.activeProfile.name = clean;
+    this.schedulePreview(0);
+  }
+
   addLayer(name?: string): void {
     const p = this.activeProfile;
     if (!p) return;
@@ -776,6 +784,14 @@ export class AppStore {
       bindings: {},
     });
     this.layerIdx = p.layers.length - 1;
+    this.schedulePreview(0);
+  }
+
+  renameActiveLayer(name: string): void {
+    if (!this.activeLayer) return;
+    const clean = name.trim();
+    if (!clean) return;
+    this.activeLayer.name = clean;
     this.schedulePreview(0);
   }
 
