@@ -4,6 +4,8 @@ WturVal is an open-source driver, LCD renderer, and Tauri v2 configurator for th
 
 A modular `DeviceProfile` layer lets contributors add other SpaceMouse models later.
 
+![WturVal — Helm & Buttons Configurator](docs/screenshot-main.png)
+
 ## Features
 
 - **Full 6DoF Pipeline:** Isotropic 3D vector response curve (`Linear`, `Smooth Start` / exponential, or interactive `Custom` spline), per-axis sensitivity and inversion, deadzone, rotation/translation locks, and dominant-axis mode.
