@@ -14,21 +14,21 @@ A modular `DeviceProfile` layer lets contributors add other SpaceMouse models la
 - **Silent PWM Brightness:** Eliminates high-frequency LCD coil whine by keeping hardware backlight at 100% and scaling pixel luminance in software.
 - **Native Win32 Layer OSD:** Crisp borderless floating toast on the active monitor when switching layers (`NextLayer`, `SwitchLayer`, `ToggleGlobalLayer`) without stealing focus.
 - **System Tray Daemon:** `wturval-daemon.exe` runs quietly in the tray; closing the configurator unloads WebView2 while keeping the daemon active.
-- **One-Click 3D Integrations:** Built-in installer tab for **Blender 4.2+ / 5.x**, **Godot 4.x**, **Plasticity** (`siappdll.dll`), and **Nomad Sculpt** (`TDxNavLib.dll`).
+- **One-Click 3D Integrations:** Built-in installer tab for **Blender 2.79 and 4.2+ / 5.x**, **Godot 4.x**, **Plasticity** (`siappdll.dll`), and **Nomad Sculpt** (`TDxNavLib.dll`).
 
 ## Download and Install (Windows x64)
 
 Download the latest release from [GitHub Releases](https://github.com/Dirdomoy/WturVal/releases/latest):
 
-1. **Installer (recommended):** `WturVal_1.0.0_x64-setup.exe`
+1. **Installer (recommended):** `WturVal_1.0.1_x64-setup.exe`
    - Installs `WturVal.exe`, `wturval-daemon.exe`, compatibility DLLs, and Blender/Godot add-ons.
    - Automatically disables Windows USB/HID Selective Suspend for `VID_256F&PID_C633` to prevent sleep-wake disconnects.
-2. **Portable ZIP:** `WturVal_1.0.0_windows_x64_portable.zip`
+2. **Portable ZIP:** `WturVal_1.0.1_windows_x64_portable.zip`
    - Extract anywhere and run `wturval-gui.exe` (which starts `wturval-daemon.exe` in the tray).
 3. **Optional FFmpeg (for MP4/WebM/MKV/MOV/AVI video screensavers):**
    - Images (`JPG`, `PNG`) and animated `GIF`s work out of the box.
    - For video screensavers, install FFmpeg via `winget install --id Gyan.FFmpeg -e` or click **Install FFmpeg (winget)** inside the **Customization** tab.
-4. **3D Apps:** Open the **Integrations** tab in WturVal to install add-ons/DLLs for Blender, Godot 4, Plasticity, or Nomad Sculpt.
+4. **3D Apps:** Open the **Integrations** tab in WturVal to install add-ons/DLLs for Blender (2.79 or 4.2+ / 5.x), Godot 4, Plasticity, or Nomad Sculpt. In Blender 2.79, enable the add-on in `File → User Preferences → Add-ons → 3D View: WturVal SpaceMouse`.
 
 ## Local Ports
 
@@ -36,7 +36,7 @@ WturVal binds only to `127.0.0.1` on these local ports:
 
 | Port | Protocol | Target |
 |---|---|---|
-| `38412` | UDP (`WTV1`) | Blender 4.2+ and 5.x add-on |
+| `38412` | UDP (`WTV1`) | Blender 2.79 and 4.2+ / 5.x add-on |
 | `38413` | HTTP/JSON + WebSocket | Daemon IPC, live 6DoF GUI stream, and LCD Widget API |
 | `38414` | UDP (`WTV1`) | Godot 4.x editor plugin |
 | `38415` | UDP (`WTV1`) | Plasticity (`siappdll.dll`) |

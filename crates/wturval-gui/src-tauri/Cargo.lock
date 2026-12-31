@@ -4940,7 +4940,7 @@ dependencies = [
 
 [[package]]
 name = "wturval-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -4957,7 +4957,7 @@ dependencies = [
 
 [[package]]
 name = "wturval-gui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

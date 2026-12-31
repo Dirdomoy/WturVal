@@ -6,6 +6,7 @@
 
   let busyId = $state<string | null>(null);
   let selectedGodotProject = $state<string>('');
+  let selectedBlenderDir = $state<string>('');
   let lastResult = $state<Record<string, { ok: boolean; text: string }>>({});
 
   function formatDetails(item: IntegrationStatus): string {
@@ -37,6 +38,10 @@
     const godot = store.integrations.find((i) => i.id === 'godot');
     if (godot && godot.projects.length > 0 && !selectedGodotProject) {
       selectedGodotProject = godot.projects[0];
+    }
+    const blender = store.integrations.find((i) => i.id === 'blender');
+    if (blender && blender.projects.length > 0 && !selectedBlenderDir) {
+      selectedBlenderDir = blender.projects[0];
     }
   });
 
@@ -106,8 +111,22 @@
           <button
             type="button"
             class={item.installed ? 'btn-secondary' : 'btn-primary'}
-            disabled={busyId === item.id || !item.artifact_ready || (item.id === 'godot' ? !selectedGodotProject : !item.detected)}
-            onclick={() => install(item.id, item.id === 'godot' ? selectedGodotProject : item.target_path ?? undefined)}
+            disabled={busyId === item.id ||
+              !item.artifact_ready ||
+              (item.id === 'godot'
+                ? !selectedGodotProject
+                : item.id === 'blender'
+                  ? !selectedBlenderDir && !item.target_path
+                  : !item.detected)}
+            onclick={() =>
+              install(
+                item.id,
+                item.id === 'godot'
+                  ? selectedGodotProject
+                  : item.id === 'blender'
+                    ? selectedBlenderDir || item.target_path || undefined
+                    : item.target_path ?? undefined,
+              )}
           >
             {#if busyId === item.id}
               {t('intInstalling')}
@@ -118,6 +137,17 @@
             {/if}
           </button>
         </div>
+
+        {#if item.id === 'blender' && item.projects.length > 1}
+          <div>
+            <label class="field-label" for="blender-dir">{t('blenderVersion')}</label>
+            <select id="blender-dir" class="field" bind:value={selectedBlenderDir}>
+              {#each item.projects as bdir}
+                <option value={bdir}>{bdir}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
 
         {#if item.id === 'godot' && item.projects.length > 0}
           <div>

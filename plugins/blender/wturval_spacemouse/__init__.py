@@ -1,22 +1,27 @@
-from __future__ import annotations
-
 import math
 import socket
 import struct
 import time
 
 import bpy
-import gpu
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 from bpy_extras.view3d_utils import location_3d_to_region_2d
-from gpu_extras.batch import batch_for_shader
 from mathutils import Quaternion, Vector
+
+IS_BLENDER_280 = bpy.app.version >= (2, 80, 0)
+IS_BLENDER_291 = bpy.app.version >= (2, 91, 0)
+
+if IS_BLENDER_280:
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+else:
+    import bgl
 
 bl_info = {
     "name": "WturVal SpaceMouse",
     "author": "WturVal",
-    "version": (0, 3, 8),
-    "blender": (4, 2, 0),
+    "version": (0, 4, 0),
+    "blender": (2, 79, 0),
     "location": "View3D > Sidebar (N) > WturVal",
     "description": "Smooth 6DoF viewport navigation from WturVal daemon over local UDP",
     "category": "3D View",
@@ -26,7 +31,7 @@ PACKET_MAGIC = b"WTV1"
 PACKET_STRUCT = struct.Struct("<4s6f")
 WATCHDOG_TIMEOUT_SECS = 0.15
 MIN_REF_DIST = 0.5
-MAX_ORBIT_DIST = 1_000_000.0
+MAX_ORBIT_DIST = 1000000.0
 PIVOT_HOLD_SECS = 0.35
 PIVOT_FADE_SECS = 0.25
 ACTIVE_TIMER_INTERVAL = 0.001
@@ -34,10 +39,11 @@ IDLE_TIMER_INTERVAL = 0.015
 INPUT_SMOOTH_TAU = 0.005
 STOP_SMOOTH_TAU = 0.0025
 RAYCAST_INTERVAL_SECS = 0.025
-_UNIT_CIRCLE: tuple[tuple[float, float], ...] = tuple(
-    (math.cos(i * math.tau / 16), math.sin(i * math.tau / 16)) for i in range(16)
+_TWO_PI = 2.0 * math.pi
+_UNIT_CIRCLE = tuple(
+    (math.cos(i * _TWO_PI / 16.0), math.sin(i * _TWO_PI / 16.0)) for i in range(16)
 )
-_RETICLE_DIRS_8: tuple[tuple[float, float], ...] = (
+_RETICLE_DIRS_8 = (
     (1.0, 0.0),
     (-1.0, 0.0),
     (0.0, 1.0),
@@ -48,31 +54,44 @@ _RETICLE_DIRS_8: tuple[tuple[float, float], ...] = (
     (-0.70710678, -0.70710678),
 )
 
-_sock: socket.socket | None = None
-_bound_port: int | None = None
-_axes: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-_last_packet_time: float = 0.0
-_last_tick_time: float = 0.0
-_disabled_ndof_items: list[tuple[str, int]] = []
-_surface_pivot: Vector | None = None
-_surface_pivot_dirty: bool = True
-_was_idle: bool = True
-_last_sel_signature: tuple[str, ...] = ()
-_draw_handler: object | None = None
-_active_pivot: Vector | None = None
-_last_active_nav_time: float = 0.0
-_smoothed_ref_dist: float = 5.0
-_smoothed_axes: tuple[float, float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-_cached_ray_hit: Vector | None = None
-_last_raycast_time: float = 0.0
+_sock = None
+_bound_port = None
+_axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_last_packet_time = 0.0
+_last_tick_time = 0.0
+_disabled_ndof_items = []
+_surface_pivot = None
+_surface_pivot_dirty = True
+_was_idle = True
+_last_sel_signature = ()
+_draw_handler = None
+_active_pivot = None
+_last_active_nav_time = 0.0
+_smoothed_ref_dist = 5.0
+_smoothed_axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+_cached_ray_hit = None
+_last_raycast_time = 0.0
+_modal_running = False
+_modal_stop_requested = False
 
 
-def _get_prefs() -> WturValPreferences | None:
-    addon = bpy.context.preferences.addons.get(__package__ or __name__)
+def _matmul(a, b):
+    if IS_BLENDER_280:
+        return a @ b
+    return a * b
+
+
+def _get_prefs():
+    prefs_root = getattr(bpy.context, "preferences", None)
+    if prefs_root is None:
+        prefs_root = getattr(bpy.context, "user_preferences", None)
+    if prefs_root is None:
+        return None
+    addon = prefs_root.addons.get(__package__ or __name__)
     return addon.preferences if addon else None
 
 
-def _set_native_ndof_enabled(enable: bool) -> None:
+def _set_native_ndof_enabled(enable):
     global _disabled_ndof_items
     wm = getattr(bpy.context, "window_manager", None)
     if wm is None:
@@ -98,7 +117,7 @@ def _set_native_ndof_enabled(enable: bool) -> None:
         _disabled_ndof_items.clear()
 
 
-def _close_socket() -> None:
+def _close_socket():
     global _sock, _bound_port
     if _sock is not None:
         try:
@@ -109,7 +128,7 @@ def _close_socket() -> None:
     _bound_port = None
 
 
-def _ensure_socket(port: int) -> bool:
+def _ensure_socket(port):
     global _sock, _bound_port
     if _sock is not None and _bound_port == port:
         return True
@@ -128,14 +147,14 @@ def _ensure_socket(port: int) -> bool:
         return False
 
 
-def _poll_udp(now: float) -> None:
+def _poll_udp(now):
     global _axes, _last_packet_time
     prefs = _get_prefs()
     port = prefs.udp_port if prefs else 38412
     if not _ensure_socket(port) or _sock is None:
         return
 
-    latest: tuple[float, float, float, float, float, float] | None = None
+    latest = None
     while True:
         try:
             data, _ = _sock.recvfrom(128)
@@ -155,16 +174,16 @@ def _poll_udp(now: float) -> None:
         _axes = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def _object_world_center(obj: bpy.types.Object) -> Vector:
+def _object_world_center(obj):
     if hasattr(obj, "bound_box") and obj.bound_box:
         acc = Vector((0.0, 0.0, 0.0))
         for corner in obj.bound_box:
-            acc += obj.matrix_world @ Vector(corner)
+            acc += _matmul(obj.matrix_world, Vector(corner))
         return acc / 8.0
     return obj.matrix_world.translation.copy()
 
 
-def _selected_bbox_center() -> Vector | None:
+def _selected_bbox_center():
     selected = getattr(bpy.context, "selected_objects", None) or []
     if selected:
         acc = Vector((0.0, 0.0, 0.0))
@@ -179,31 +198,34 @@ def _selected_bbox_center() -> Vector | None:
     return None
 
 
-def _raycast_viewport_center(
-    eye: Vector,
-    right: Vector,
-    up: Vector,
-    back: Vector,
-    rv3d: bpy.types.RegionView3D,
-) -> Vector | None:
+def _scene_raycast(scene, origin, direction, distance=10000.0):
+    if IS_BLENDER_291:
+        return scene.ray_cast(
+            bpy.context.evaluated_depsgraph_get(), origin, direction, distance=distance
+        )
+    if IS_BLENDER_280:
+        return scene.ray_cast(bpy.context.view_layer, origin, direction, distance=distance)
+    return scene.ray_cast(origin, direction, distance)
+
+
+def _raycast_viewport_center(eye, right, up, back, rv3d):
     scene = getattr(bpy.context, "scene", None)
     if scene is None:
         return None
     try:
-        depsgraph = bpy.context.evaluated_depsgraph_get()
         forward = -back.normalized()
         is_persp = rv3d.is_perspective
         ortho_span = max(rv3d.view_distance, 0.1)
         ortho_origin = rv3d.view_location + back.normalized() * max(ortho_span * 4.0, 100.0)
 
         orig0 = eye + forward * 0.02 if is_persp else ortho_origin
-        hit, loc, _norm, _idx, _obj, _mat = scene.ray_cast(depsgraph, orig0, forward, distance=10000.0)
-        if hit:
-            return loc.copy()
+        res = _scene_raycast(scene, orig0, forward, 10000.0)
+        if res[0]:
+            return res[1].copy()
 
         # Center-priority reticle rings: innermost ring with a hit wins; closest depth breaks ties.
         for s in (0.03, 0.065, 0.11):
-            best_loc: Vector | None = None
+            best_loc = None
             best_dist = 10000.0
             for dx, dy in _RETICLE_DIRS_8:
                 if is_persp:
@@ -212,8 +234,9 @@ def _raycast_viewport_center(
                 else:
                     ray_dir = forward
                     ray_orig = ortho_origin + (right * dx + up * dy) * (s * ortho_span)
-                hit, loc, _norm, _idx, _obj, _mat = scene.ray_cast(depsgraph, ray_orig, ray_dir, distance=10000.0)
-                if hit:
+                res = _scene_raycast(scene, ray_orig, ray_dir, 10000.0)
+                if res[0]:
+                    loc = res[1]
                     d = (loc - ray_orig).dot(forward)
                     if 0.0 < d < best_dist:
                         best_dist = d
@@ -225,13 +248,7 @@ def _raycast_viewport_center(
         return None
 
 
-def _pivot_screen_offset(
-    region: bpy.types.Region | None,
-    rv3d: bpy.types.RegionView3D,
-    eye: Vector,
-    forward: Vector,
-    pt_3d: Vector,
-) -> tuple[bool, float]:
+def _pivot_screen_offset(region, rv3d, eye, forward, pt_3d):
     to_p = pt_3d - eye
     if rv3d.is_perspective and to_p.dot(forward) <= 0.05:
         return True, 1.0
@@ -249,19 +266,7 @@ def _pivot_screen_offset(
     return False, math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
 
 
-def _resolve_pivot(
-    region: bpy.types.Region | None,
-    rv3d: bpy.types.RegionView3D,
-    prefs: WturValPreferences,
-    eye: Vector,
-    right: Vector,
-    up: Vector,
-    back: Vector,
-    rot_mag: float,
-    trans_mag: float,
-    dt: float,
-    now: float,
-) -> tuple[Vector, bool, bool]:
+def _resolve_pivot(region, rv3d, prefs, eye, right, up, back, rot_mag, trans_mag, dt, now):
     global _surface_pivot, _surface_pivot_dirty, _last_sel_signature, _cached_ray_hit, _last_raycast_time
 
     if prefs.pivot_mode == "VIEW":
@@ -338,18 +343,10 @@ def _resolve_pivot(
     return (center, True, False) if center is not None else (rv3d.view_location.copy(), False, False)
 
 
-def _compute_rotation_delta(
-    rot: Quaternion,
-    rx: float,
-    ry: float,
-    rz: float,
-    rot_scale: float,
-    prefs: WturValPreferences,
-    mode_sign: float,
-) -> Quaternion:
-    right = rot @ Vector((1.0, 0.0, 0.0))
-    up = rot @ Vector((0.0, 1.0, 0.0))
-    back = rot @ Vector((0.0, 0.0, 1.0))
+def _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, mode_sign):
+    right = _matmul(rot, Vector((1.0, 0.0, 0.0)))
+    up = _matmul(rot, Vector((0.0, 1.0, 0.0)))
+    back = _matmul(rot, Vector((0.0, 0.0, 1.0)))
     yaw_axis = Vector((0.0, 0.0, 1.0)) if prefs.lock_horizon else up
 
     sx = -1.0 if prefs.invert_rot_x else 1.0
@@ -368,8 +365,8 @@ def _compute_rotation_delta(
     return Quaternion(omega / mag, mag * rot_scale)
 
 
-def _ring_tris(cx: float, cy: float, r_in: float, r_out: float) -> list[tuple[float, float, float]]:
-    verts: list[tuple[float, float, float]] = []
+def _ring_tris(cx, cy, r_in, r_out):
+    verts = []
     n = len(_UNIT_CIRCLE)
     for i in range(n):
         c0, s0 = _UNIT_CIRCLE[i]
@@ -386,7 +383,7 @@ def _ring_tris(cx: float, cy: float, r_in: float, r_out: float) -> list[tuple[fl
     return verts
 
 
-def _draw_pivot_overlay() -> None:
+def _draw_pivot_overlay():
     prefs = _get_prefs()
     if prefs is None or not prefs.show_pivot or _active_pivot is None:
         return
@@ -405,24 +402,43 @@ def _draw_pivot_overlay() -> None:
     if pt is None:
         return
 
-    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     halo_verts = _ring_tris(pt.x, pt.y, 4.2, 8.8)
     fg_verts = _ring_tris(pt.x, pt.y, 5.2, 7.6) + _ring_tris(pt.x, pt.y, 0.0, 2.3)
-    halo_batch = batch_for_shader(shader, "TRIS", {"pos": halo_verts})
-    fg_batch = batch_for_shader(shader, "TRIS", {"pos": fg_verts})
 
-    gpu.state.blend_set("ALPHA")
-    try:
-        shader.bind()
-        shader.uniform_float("color", (0.0, 0.0, 0.0, 0.45 * alpha))
-        halo_batch.draw(shader)
-        shader.uniform_float("color", (0.15, 0.78, 1.0, 0.92 * alpha))
-        fg_batch.draw(shader)
-    finally:
-        gpu.state.blend_set("NONE")
+    if IS_BLENDER_280:
+        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+        halo_batch = batch_for_shader(shader, "TRIS", {"pos": halo_verts})
+        fg_batch = batch_for_shader(shader, "TRIS", {"pos": fg_verts})
+
+        gpu.state.blend_set("ALPHA")
+        try:
+            shader.bind()
+            shader.uniform_float("color", (0.0, 0.0, 0.0, 0.45 * alpha))
+            halo_batch.draw(shader)
+            shader.uniform_float("color", (0.15, 0.78, 1.0, 0.92 * alpha))
+            fg_batch.draw(shader)
+        finally:
+            gpu.state.blend_set("NONE")
+    else:
+        bgl.glEnable(bgl.GL_BLEND)
+        bgl.glBlendFunc(bgl.GL_SRC_ALPHA, bgl.GL_ONE_MINUS_SRC_ALPHA)
+        try:
+            bgl.glColor4f(0.0, 0.0, 0.0, 0.45 * alpha)
+            bgl.glBegin(bgl.GL_TRIANGLES)
+            for vx, vy, _vz in halo_verts:
+                bgl.glVertex2f(vx, vy)
+            bgl.glEnd()
+
+            bgl.glColor4f(0.15, 0.78, 1.0, 0.92 * alpha)
+            bgl.glBegin(bgl.GL_TRIANGLES)
+            for vx, vy, _vz in fg_verts:
+                bgl.glVertex2f(vx, vy)
+            bgl.glEnd()
+        finally:
+            bgl.glDisable(bgl.GL_BLEND)
 
 
-def _apply_to_viewports(dt: float, now: float) -> bool:
+def _apply_to_viewports(dt, now):
     global _was_idle, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _smoothed_axes, _cached_ray_hit
     prefs = _get_prefs()
     if prefs is None:
@@ -432,7 +448,7 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
     raw_idle = all(abs(v) < 1e-5 for v in _axes)
     tau = STOP_SMOOTH_TAU if raw_idle else INPUT_SMOOTH_TAU
     alpha = 1.0 - math.exp(-dt / tau)
-    next_axes: list[float] = []
+    next_axes = []
     for s_val, r_val in zip(_smoothed_axes, _axes):
         v = s_val + (r_val - s_val) * alpha
         if raw_idle and abs(v) < 1e-4:
@@ -494,9 +510,9 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
             window_region = next((r for r in area.regions if r.type == "WINDOW"), None)
 
             rot = rv3d.view_rotation.copy()
-            right = rot @ Vector((1.0, 0.0, 0.0))
-            up = rot @ Vector((0.0, 1.0, 0.0))
-            back = rot @ Vector((0.0, 0.0, 1.0))
+            right = _matmul(rot, Vector((1.0, 0.0, 0.0)))
+            up = _matmul(rot, Vector((0.0, 1.0, 0.0)))
+            back = _matmul(rot, Vector((0.0, 0.0, 1.0)))
             eye = rv3d.view_location + back * rv3d.view_distance
 
             if prefs.nav_mode == "FLY":
@@ -507,14 +523,14 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
                     + up * (tz * pan_sz)
                     + back * (ty * pan_sy)
                 ) * (max(rv3d.view_distance, MIN_REF_DIST) * 1.6 * move_scale * fly_boost)
-                new_rot = (q_delta @ rot).normalized()
+                new_rot = _matmul(q_delta, rot).normalized()
                 rv3d.view_rotation = new_rot
-                rv3d.view_location = eye - (new_rot @ Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
+                rv3d.view_location = eye - _matmul(new_rot, Vector((0.0, 0.0, 1.0))) * rv3d.view_distance
             elif prefs.nav_mode == "CAMERA":
                 _active_pivot = None
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, -1.0)
-                new_rot = (q_delta @ rot).normalized()
-                new_back = new_rot @ Vector((0.0, 0.0, 1.0))
+                new_rot = _matmul(q_delta, rot).normalized()
+                new_back = _matmul(new_rot, Vector((0.0, 0.0, 1.0)))
                 zoom_factor = math.exp(ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 if rv3d.is_perspective:
                     ref_dist = max(rv3d.view_distance, MIN_REF_DIST)
@@ -538,8 +554,8 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
                 _active_pivot = pivot.copy()
                 _last_active_nav_time = now
                 q_delta = _compute_rotation_delta(rot, rx, ry, rz, rot_scale, prefs, 1.0)
-                new_rot = (q_delta @ rot).normalized()
-                new_back = new_rot @ Vector((0.0, 0.0, 1.0))
+                new_rot = _matmul(q_delta, rot).normalized()
+                new_back = _matmul(new_rot, Vector((0.0, 0.0, 1.0)))
                 zoom_factor = math.exp(-ty * pan_sy * prefs.zoom_speed * 3.5 * dt)
                 if rv3d.is_perspective:
                     target_ref_dist = (
@@ -553,7 +569,7 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
                         _smoothed_ref_dist += (target_ref_dist - _smoothed_ref_dist) * (1.0 - math.exp(-12.0 * dt))
                     ref_dist = _smoothed_ref_dist
                     pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
-                    eye = pivot + (q_delta @ (eye - pivot)) + pan_delta
+                    eye = pivot + _matmul(q_delta, eye - pivot) + pan_delta
                     dolly_delta = ref_dist * (zoom_factor - 1.0)
                     eye += new_back * dolly_delta
                     new_dist = (
@@ -567,7 +583,7 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
                 else:
                     ref_dist = max(rv3d.view_distance, 0.1)
                     pan_delta = (-right * (tx * pan_sx) + up * (tz * pan_sz)) * (ref_dist * 1.6 * move_scale * pan_boost)
-                    rv3d.view_location = pivot + (q_delta @ (rv3d.view_location - pivot)) + pan_delta
+                    rv3d.view_location = pivot + _matmul(q_delta, rv3d.view_location - pivot) + pan_delta
                     rv3d.view_rotation = new_rot
                     rv3d.view_distance = min(max(rv3d.view_distance * zoom_factor, 0.05), MAX_ORBIT_DIST)
 
@@ -577,7 +593,7 @@ def _apply_to_viewports(dt: float, now: float) -> bool:
     return True
 
 
-def _timer_tick() -> float:
+def _timer_tick():
     global _last_tick_time
     now = time.perf_counter()
     if _last_tick_time > 0.0:
@@ -593,21 +609,19 @@ def _timer_tick() -> float:
     return ACTIVE_TIMER_INTERVAL if active else IDLE_TIMER_INTERVAL
 
 
-def _on_disable_native_update(self: WturValPreferences, _context: object) -> None:
+def _on_disable_native_update(self, _context):
     _set_native_ndof_enabled(not self.disable_native_ndof)
 
 
-class WturValPreferences(bpy.types.AddonPreferences):
-    bl_idname = __package__ or __name__
-
-    udp_port: IntProperty(
+_PREF_PROPS = {
+    "udp_port": IntProperty(
         name="UDP Port",
         description="Local UDP port matching wturval-daemon Blender profile",
         default=38412,
         min=1024,
         max=65535,
-    )
-    nav_mode: EnumProperty(
+    ),
+    "nav_mode": EnumProperty(
         name="Navigation Mode",
         items=[
             ("OBJECT", "Object", "Puck moves the model in front of you (3DxWare / Plasticity style)"),
@@ -615,8 +629,8 @@ class WturValPreferences(bpy.types.AddonPreferences):
             ("FLY", "Fly", "Fly camera freely through the 3D scene"),
         ],
         default="OBJECT",
-    )
-    pivot_mode: EnumProperty(
+    ),
+    "pivot_mode": EnumProperty(
         name="Pivot Mode",
         items=[
             ("SURFACE", "Auto Surface", "Orbit the geometry surface at viewport center (like 3DxWare), falling back to selected object"),
@@ -624,48 +638,57 @@ class WturValPreferences(bpy.types.AddonPreferences):
             ("VIEW", "View Center", "Orbit Blender's viewport focus point"),
         ],
         default="SURFACE",
-    )
-    show_pivot: BoolProperty(
+    ),
+    "show_pivot": BoolProperty(
         name="Show Pivot",
         description="Display the active 3D rotation pivot point while navigating",
         default=True,
-    )
-    lock_horizon: BoolProperty(
+    ),
+    "lock_horizon": BoolProperty(
         name="Lock Horizon",
         description="Keep horizon level instead of free 6DoF roll",
         default=False,
-    )
-    move_speed: FloatProperty(name="Pan Speed", default=1.0, min=0.05, max=10.0)
-    pan_accel: FloatProperty(
+    ),
+    "move_speed": FloatProperty(name="Pan Speed", default=1.0, min=0.05, max=10.0),
+    "pan_accel": FloatProperty(
         name="Pan Accel",
         description="Non-linear acceleration boost on strong puck deflection (0 = linear)",
         default=1.8,
         min=0.0,
         max=5.0,
-    )
-    rotate_speed: FloatProperty(name="Rotate Speed", default=1.0, min=0.05, max=10.0)
-    zoom_speed: FloatProperty(name="Zoom Speed", default=1.0, min=0.05, max=10.0)
-
-    invert_rot_x: BoolProperty(name="X", description="Invert Pitch (Rx)", default=False)
-    invert_rot_y: BoolProperty(name="Y", description="Invert Yaw (Rz / screen Y)", default=False)
-    invert_rot_z: BoolProperty(name="Z", description="Invert Roll (Ry / screen Z)", default=False)
-
-    invert_pan_x: BoolProperty(name="X", description="Invert Pan X", default=False)
-    invert_pan_y: BoolProperty(name="Y", description="Invert Zoom / Depth", default=False)
-    invert_pan_z: BoolProperty(name="Z", description="Invert Pan Up/Down", default=False)
-
-    disable_native_ndof: BoolProperty(
+    ),
+    "rotate_speed": FloatProperty(name="Rotate Speed", default=1.0, min=0.05, max=10.0),
+    "zoom_speed": FloatProperty(name="Zoom Speed", default=1.0, min=0.05, max=10.0),
+    "invert_rot_x": BoolProperty(name="X", description="Invert Pitch (Rx)", default=False),
+    "invert_rot_y": BoolProperty(name="Y", description="Invert Yaw (Rz / screen Y)", default=False),
+    "invert_rot_z": BoolProperty(name="Z", description="Invert Roll (Ry / screen Z)", default=False),
+    "invert_pan_x": BoolProperty(name="X", description="Invert Pan X", default=False),
+    "invert_pan_y": BoolProperty(name="Y", description="Invert Zoom / Depth", default=False),
+    "invert_pan_z": BoolProperty(name="Z", description="Invert Pan Up/Down", default=False),
+    "disable_native_ndof": BoolProperty(
         name="Disable Native Blender NDOF",
         description="Disable built-in Raw Input NDOF bindings to prevent double camera motion",
         default=True,
         update=_on_disable_native_update,
-    )
+    ),
+}
 
-    def draw(self, _context: object) -> None:
+
+class WturValPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__ or __name__
+
+    def draw(self, _context):
         _draw_settings(self.layout, self)
 
 
-def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> None:
+if IS_BLENDER_280:
+    WturValPreferences.__annotations__ = dict(_PREF_PROPS)
+else:
+    for _prop_name, _prop_def in _PREF_PROPS.items():
+        setattr(WturValPreferences, _prop_name, _prop_def)
+
+
+def _draw_settings(layout, prefs):
     layout.prop(prefs, "nav_mode", expand=True)
     layout.prop(prefs, "pivot_mode")
     layout.prop(prefs, "show_pivot")
@@ -691,46 +714,118 @@ def _draw_settings(layout: bpy.types.UILayout, prefs: WturValPreferences) -> Non
     layout.prop(prefs, "disable_native_ndof")
 
 
+def _start_modal_loop_279():
+    global _modal_stop_requested
+    if IS_BLENDER_280 or _modal_running:
+        return False
+    _modal_stop_requested = False
+    try:
+        res = bpy.ops.wturval.modal_loop("INVOKE_DEFAULT")
+        return "RUNNING_MODAL" in res
+    except Exception:
+        return False
+
+
+class WTURVAL_OT_modal_loop(bpy.types.Operator):
+    bl_idname = "wturval.modal_loop"
+    bl_label = "WturVal 6DoF Modal Loop"
+    bl_options = {"INTERNAL"}
+
+    _timer = None
+
+    def modal(self, context, event):
+        global _modal_running
+        if _modal_stop_requested:
+            wm = getattr(context, "window_manager", None)
+            if wm is not None and self._timer is not None:
+                wm.event_timer_remove(self._timer)
+                self._timer = None
+            _modal_running = False
+            return {"CANCELLED"}
+        if event.type == "TIMER":
+            _timer_tick()
+        return {"PASS_THROUGH"}
+
+    def invoke(self, context, _event):
+        global _modal_running
+        if _modal_running:
+            return {"CANCELLED"}
+        wm = getattr(context, "window_manager", None)
+        win = getattr(context, "window", None)
+        if win is None and wm is not None and len(wm.windows) > 0:
+            win = wm.windows[0]
+        if wm is None or win is None:
+            return {"CANCELLED"}
+        self._timer = wm.event_timer_add(0.008, win)
+        wm.modal_handler_add(self)
+        _modal_running = True
+        return {"RUNNING_MODAL"}
+
+
 class WTURVAL_OT_reconnect(bpy.types.Operator):
     bl_idname = "wturval.reconnect"
     bl_label = "Reconnect UDP"
 
-    def execute(self, _context: object) -> set[str]:
+    def execute(self, _context):
         prefs = _get_prefs()
         port = prefs.udp_port if prefs else 38412
         _close_socket()
         ok = _ensure_socket(port)
-        self.report({"INFO"} if ok else {"WARNING"}, f"UDP 127.0.0.1:{port} {'listening' if ok else 'failed'}")
+        if not IS_BLENDER_280:
+            _start_modal_loop_279()
+        self.report(
+            {"INFO"} if ok else {"WARNING"},
+            "UDP 127.0.0.1:{} {}".format(port, "listening" if ok else "failed"),
+        )
         return {"FINISHED"}
 
 
 class VIEW3D_PT_wturval(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "WturVal"
     bl_label = "WturVal SpaceMouse"
 
-    def draw(self, _context: object) -> None:
+    def draw(self, _context):
         layout = self.layout
         prefs = _get_prefs()
         if prefs is None:
             layout.label(text="Preferences unavailable")
             return
 
-        status = f"UDP 127.0.0.1:{_bound_port}" if _sock is not None else "UDP Disconnected"
+        status = "UDP 127.0.0.1:{}".format(_bound_port) if _sock is not None else "UDP Disconnected"
         layout.label(text=status, icon="LINKED" if _sock is not None else "UNLINKED")
         _draw_settings(layout, prefs)
         layout.operator("wturval.reconnect", icon="FILE_REFRESH")
 
 
+if IS_BLENDER_280:
+    VIEW3D_PT_wturval.bl_category = "WturVal"
+
+
 CLASSES = (
     WturValPreferences,
+    WTURVAL_OT_modal_loop,
     WTURVAL_OT_reconnect,
     VIEW3D_PT_wturval,
 )
 
 
-def register() -> None:
+@bpy.app.handlers.persistent
+def _on_load_post(_dummy):
+    if not IS_BLENDER_280:
+        _start_modal_loop_279()
+
+
+def _on_scene_update_post(_scene):
+    if IS_BLENDER_280 or _modal_running:
+        handlers = getattr(bpy.app.handlers, "scene_update_post", None)
+        if handlers is not None and _on_scene_update_post in handlers:
+            handlers.remove(_on_scene_update_post)
+        return
+    _start_modal_loop_279()
+
+
+def register():
     global _draw_handler
     for cls in CLASSES:
         bpy.utils.register_class(cls)
@@ -745,14 +840,31 @@ def register() -> None:
             _draw_pivot_overlay, (), "WINDOW", "POST_PIXEL"
         )
 
-    if not bpy.app.timers.is_registered(_timer_tick):
-        bpy.app.timers.register(_timer_tick, first_interval=0.008, persistent=True)
+    if IS_BLENDER_280:
+        if not bpy.app.timers.is_registered(_timer_tick):
+            bpy.app.timers.register(_timer_tick, first_interval=0.008, persistent=True)
+    else:
+        if _on_load_post not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_on_load_post)
+        if not _start_modal_loop_279():
+            scene_handlers = getattr(bpy.app.handlers, "scene_update_post", None)
+            if scene_handlers is not None and _on_scene_update_post not in scene_handlers:
+                scene_handlers.append(_on_scene_update_post)
 
 
-def unregister() -> None:
-    global _draw_handler, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature, _smoothed_axes, _cached_ray_hit, _last_raycast_time
-    if bpy.app.timers.is_registered(_timer_tick):
-        bpy.app.timers.unregister(_timer_tick)
+def unregister():
+    global _draw_handler, _active_pivot, _last_active_nav_time, _smoothed_ref_dist, _surface_pivot, _surface_pivot_dirty, _was_idle, _last_sel_signature, _smoothed_axes, _cached_ray_hit, _last_raycast_time, _modal_running, _modal_stop_requested
+    if IS_BLENDER_280:
+        if bpy.app.timers.is_registered(_timer_tick):
+            bpy.app.timers.unregister(_timer_tick)
+    else:
+        _modal_stop_requested = True
+        _modal_running = False
+        if _on_load_post in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.remove(_on_load_post)
+        scene_handlers = getattr(bpy.app.handlers, "scene_update_post", None)
+        if scene_handlers is not None and _on_scene_update_post in scene_handlers:
+            scene_handlers.remove(_on_scene_update_post)
 
     if _draw_handler is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw_handler, "WINDOW")
