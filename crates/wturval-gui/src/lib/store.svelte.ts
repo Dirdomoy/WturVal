@@ -266,16 +266,6 @@ export class AppStore {
     return Boolean(a && a.type !== 'none');
   }
 
-  isLayerSwitchAction(a: Action | null | undefined): boolean {
-    return Boolean(
-      a && (a.type === 'next_layer' || a.type === 'switch_layer' || a.type === 'toggle_global_layer'),
-    );
-  }
-
-  bindingHasLayerSwitch(b: ButtonBinding | null | undefined): boolean {
-    return this.isLayerSwitchAction(b?.short) || this.isLayerSwitchAction(b?.long);
-  }
-
   getButtonOrigin(buttonId: string): 'global' | 'layer0' | 'local' | 'disabled' | 'none' {
     const p = this.activeProfile;
     const l = this.activeLayer;
@@ -289,16 +279,11 @@ export class AppStore {
         return 'global';
       }
       const own = l.bindings[buttonId];
-      if (own) {
-        if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
-          return 'disabled';
-        }
-        return 'local';
+      if (!own) return 'none';
+      if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
+        return 'disabled';
       }
-      if (this.layerIdx > 0 && this.bindingHasLayerSwitch(p.layers[0]?.bindings[buttonId])) {
-        return 'layer0';
-      }
-      return 'none';
+      return 'local';
     }
 
     const own = l.bindings[buttonId];
@@ -329,11 +314,7 @@ export class AppStore {
       if (!onGlobalL0 && l.lcd_cells[fIdx]?.inherit_global) {
         return gL0?.bindings[buttonId] ?? null;
       }
-      if (l.bindings[buttonId]) return l.bindings[buttonId];
-      if (this.layerIdx > 0 && this.bindingHasLayerSwitch(p.layers[0]?.bindings[buttonId])) {
-        return p.layers[0]?.bindings[buttonId] ?? null;
-      }
-      return null;
+      return l.bindings[buttonId] ?? null;
     }
 
     if (l.bindings[buttonId]) return l.bindings[buttonId];
@@ -347,7 +328,6 @@ export class AppStore {
   }
 
   resolveLcdCell(cellIdx: number): { cell: LcdCellConfig; inherited: boolean } {
-    const p = this.activeProfile;
     const l = this.activeLayer;
     const gCell = this.globalProfile?.layers[0]?.lcd_cells[cellIdx];
     const localCell = l?.lcd_cells[cellIdx] ?? { label: '', accent: '#ECCF68' };
@@ -355,19 +335,6 @@ export class AppStore {
     if (!onGlobalL0 && localCell.inherit_global) {
       return {
         cell: gCell ?? { label: '', accent: '#ECCF68' },
-        inherited: true,
-      };
-    }
-    const keyId = `key${cellIdx + 1}`;
-    if (
-      this.layerIdx > 0 &&
-      !localCell.label &&
-      !localCell.icon &&
-      !l?.bindings[keyId] &&
-      this.bindingHasLayerSwitch(p?.layers[0]?.bindings[keyId])
-    ) {
-      return {
-        cell: p?.layers[0]?.lcd_cells[cellIdx] ?? { label: '', accent: '#ECCF68' },
         inherited: true,
       };
     }
