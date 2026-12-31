@@ -1,7 +1,8 @@
 [package]
 name = "wturval-core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
+license = "MIT"
 description = "Cross-platform core library for 3Dconnexion SpaceMouse hardware (HID + LCD)"
 
 [dependencies]

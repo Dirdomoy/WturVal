@@ -206,6 +206,14 @@ const RU = {
   add: 'Добавить',
   remove: 'Удалить',
   ssEmptyList: 'Список пуст — добавьте картинку, GIF, видео или папку.',
+  ffmpegReady: 'FFmpeg готов',
+  ffmpegReadyTip: 'FFmpeg найден — видео-заставки (MP4, WebM, MKV) поддерживаются.',
+  ffmpegInstallBtn: 'Установить FFmpeg (winget)',
+  ffmpegInstallTip:
+    'Нужен только для видео-заставок (MP4, WebM, MKV). Откроет окно установки через winget install Gyan.FFmpeg.',
+  ffmpegRecheck: 'Проверить',
+  ffmpegInstallStarted:
+    'Открыто окно установки FFmpeg через winget. После завершения нажмите «Проверить».',
 
   // AxesView
   axisTx: 'Влево / Вправо',
@@ -548,6 +556,14 @@ const EN: Record<MessageKey, string> = {
   add: 'Add',
   remove: 'Remove',
   ssEmptyList: 'List is empty — add an image, GIF, video, or folder.',
+  ffmpegReady: 'FFmpeg ready',
+  ffmpegReadyTip: 'FFmpeg detected — video screensavers (MP4, WebM, MKV) are ready.',
+  ffmpegInstallBtn: 'Install FFmpeg (winget)',
+  ffmpegInstallTip:
+    'Needed only for video screensavers (MP4, WebM, MKV). Opens winget install Gyan.FFmpeg.',
+  ffmpegRecheck: 'Recheck',
+  ffmpegInstallStarted:
+    'Opened winget window to install FFmpeg. Click Recheck once finished.',
 
   // AxesView
   axisTx: 'Left / Right',

@@ -830,6 +830,57 @@ fn install_integration_sync(target: String, target_path: Option<String>) -> Resu
     }
 }
 
+#[tauri::command]
+async fn check_ffmpeg_installed() -> bool {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(windows)]
+        if let Ok(curr) = std::env::current_exe() {
+            if let Some(dir) = curr.parent() {
+                if dir.join("ffmpeg.exe").is_file() {
+                    return true;
+                }
+            }
+        }
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.arg("-version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.status().is_ok_and(|s| s.success())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn install_ffmpeg_winget() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "WturVal — FFmpeg",
+                "cmd",
+                "/K",
+                "winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements",
+            ])
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить winget: {e}"))?;
+        Ok("started".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Установите ffmpeg через пакетный менеджер вашей ОС (brew/apt).".to_string())
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|_app| {
@@ -853,6 +904,8 @@ pub fn run() {
             list_button_catalog,
             inspect_integrations,
             install_integration,
+            check_ffmpeg_installed,
+            install_ffmpeg_winget,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WturVal GUI");

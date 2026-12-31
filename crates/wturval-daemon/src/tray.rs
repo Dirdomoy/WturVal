@@ -243,27 +243,30 @@ pub(crate) fn launch_configurator_or_config(config_path: &Path) {
         *guard = Some(now);
     }
 
-    let exe_name = if cfg!(windows) {
-        "wturval-gui.exe"
+    let exe_names: &[&str] = if cfg!(windows) {
+        &["WturVal.exe", "wturval-gui.exe"]
     } else {
-        "wturval-gui"
+        &["WturVal", "wturval-gui"]
     };
     if let Ok(curr) = std::env::current_exe() {
         if let Some(dir) = curr.parent() {
-            let candidates = [
-                dir.join(exe_name),
-                dir.join("..")
-                    .join("..")
-                    .join("crates")
-                    .join("wturval-gui")
-                    .join("src-tauri")
-                    .join("target")
-                    .join("release")
-                    .join(exe_name),
-            ];
-            for candidate in candidates {
-                if candidate.is_file() && std::process::Command::new(&candidate).spawn().is_ok() {
-                    return;
+            for exe_name in exe_names {
+                let candidates = [
+                    dir.join(exe_name),
+                    dir.join("..")
+                        .join("..")
+                        .join("crates")
+                        .join("wturval-gui")
+                        .join("src-tauri")
+                        .join("target")
+                        .join("release")
+                        .join(exe_name),
+                ];
+                for candidate in candidates {
+                    if candidate.is_file() && std::process::Command::new(&candidate).spawn().is_ok()
+                    {
+                        return;
+                    }
                 }
             }
         }

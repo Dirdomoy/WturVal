@@ -95,8 +95,21 @@ impl Drop for MediaPlayer {
     }
 }
 
+fn find_ffmpeg_binary() -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Ok(curr) = std::env::current_exe() {
+        if let Some(dir) = curr.parent() {
+            let sibling = dir.join("ffmpeg.exe");
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+    }
+    std::path::PathBuf::from("ffmpeg")
+}
+
 fn spawn_video_player(path: &Path, fps: u8, frame_dur: Duration) -> Option<MediaPlayer> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(find_ffmpeg_binary());
     cmd.args(["-v", "error", "-stream_loop", "-1", "-i"])
         .arg(path)
         .args([

@@ -2088,7 +2088,7 @@ dependencies = [
 
 [[package]]
 name = "wturval-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2097,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "wturval-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2114,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "wturval-daemon"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2128,14 +2128,14 @@ dependencies = [
 
 [[package]]
 name = "wturval-navlib"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "wturval-siapp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]

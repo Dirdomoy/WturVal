@@ -223,3 +223,13 @@ export async function installIntegration(
   }
   return invoke<string>('install_integration', { target, targetPath: targetPath ?? null });
 }
+
+export async function checkFfmpegInstalled(): Promise<boolean> {
+  if (!isTauri()) return true;
+  return invoke<boolean>('check_ffmpeg_installed');
+}
+
+export async function installFfmpegWinget(): Promise<string> {
+  if (!isTauri()) return 'demo';
+  return invoke<string>('install_ffmpeg_winget');
+}

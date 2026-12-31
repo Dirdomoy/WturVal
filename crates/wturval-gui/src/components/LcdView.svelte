@@ -2,7 +2,14 @@
   import { onDestroy, onMount } from 'svelte';
   import BrassToggle from './BrassToggle.svelte';
   import HelpTip from './HelpTip.svelte';
-  import { daemonControl, pickCellIcon, pickScreensaverFiles, pickScreensaverFolder } from '../lib/api';
+  import {
+    checkFfmpegInstalled,
+    daemonControl,
+    installFfmpegWinget,
+    pickCellIcon,
+    pickScreensaverFiles,
+    pickScreensaverFolder,
+  } from '../lib/api';
   import { t } from '../lib/i18n.svelte';
   import { store } from '../lib/store.svelte';
   import type { LcdMode, LcdStatusPosition, LcdTheme } from '../lib/types';
@@ -25,6 +32,25 @@
 
   let reducedMotion = $state(false);
   let animTimer: ReturnType<typeof setInterval> | null = null;
+  let ffmpegInstalled = $state<boolean | null>(null);
+  let ffmpegBusy = $state(false);
+
+  async function refreshFfmpegStatus(): Promise<void> {
+    ffmpegInstalled = await checkFfmpegInstalled().catch(() => false);
+  }
+
+  async function triggerFfmpegInstall(): Promise<void> {
+    if (ffmpegBusy) return;
+    ffmpegBusy = true;
+    try {
+      await installFfmpegWinget();
+      store.notify('ok', t('ffmpegInstallStarted'));
+    } catch (e) {
+      store.notify('error', e instanceof Error ? e.message : String(e));
+    } finally {
+      ffmpegBusy = false;
+    }
+  }
 
   function stopAnim(): void {
     if (animTimer !== null) {
@@ -36,6 +62,13 @@
   onMount(() => {
     reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     store.schedulePreview(0);
+    void refreshFfmpegStatus();
+  });
+
+  $effect(() => {
+    if (store.guiActive) {
+      void refreshFfmpegStatus();
+    }
   });
 
   onDestroy(() => {
@@ -555,11 +588,33 @@
             {t('screensaverSubtitle')}
           </p>
         </div>
-        <BrassToggle
-          checked={cfg.screensaver.enabled}
-          label={t('enable')}
-          ontoggle={(next) => (cfg.screensaver.enabled = next)}
-        />
+        <div class="flex flex-wrap items-center gap-2">
+          {#if ffmpegInstalled === true}
+            <span class="badge badge-ok" title={t('ffmpegReadyTip')}>{t('ffmpegReady')}</span>
+          {:else if ffmpegInstalled === false}
+            <button
+              type="button"
+              class="btn-secondary py-1 px-2.5 text-[11.5px]"
+              title={t('ffmpegInstallTip')}
+              disabled={ffmpegBusy}
+              onclick={triggerFfmpegInstall}
+            >
+              {t('ffmpegInstallBtn')}
+            </button>
+            <button
+              type="button"
+              class="btn-ghost py-1 px-2 text-[11px]"
+              onclick={refreshFfmpegStatus}
+            >
+              {t('ffmpegRecheck')}
+            </button>
+          {/if}
+          <BrassToggle
+            checked={cfg.screensaver.enabled}
+            label={t('enable')}
+            ontoggle={(next) => (cfg.screensaver.enabled = next)}
+          />
+        </div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">

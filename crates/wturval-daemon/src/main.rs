@@ -562,10 +562,14 @@ impl DaemonState {
         }
     }
 
+    fn is_gui_process_name(name: &str) -> bool {
+        name.eq_ignore_ascii_case("wturval-gui.exe") || name.eq_ignore_ascii_case("WturVal.exe")
+    }
+
     fn is_gui_focused(&self) -> bool {
         self.active_process
             .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case("wturval-gui.exe"))
+            .is_some_and(Self::is_gui_process_name)
     }
 
     fn should_pause_waves_on_os_input(&self) -> bool {
@@ -1286,7 +1290,7 @@ fn run_daemon_loop(
                 } => {
                     if !state.is_gui_focused() {
                         if let Some(proc_name) = window::active_process_name() {
-                            if proc_name.eq_ignore_ascii_case("wturval-gui.exe") {
+                            if DaemonState::is_gui_process_name(&proc_name) {
                                 state.active_process = Some(proc_name);
                             }
                         }
@@ -1995,6 +1999,8 @@ mod tests {
         state.active_process = Some("wturval-gui.exe".to_string());
         assert!(state.is_gui_focused());
         state.active_process = Some("WturVal-GUI.EXE".to_string());
+        assert!(state.is_gui_focused());
+        state.active_process = Some("WturVal.exe".to_string());
         assert!(state.is_gui_focused());
         state.active_process = Some("Plasticity.exe".to_string());
         assert!(!state.is_gui_focused());

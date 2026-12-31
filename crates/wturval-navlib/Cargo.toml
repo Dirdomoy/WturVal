@@ -1,7 +1,8 @@
 [package]
 name = "wturval-navlib"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
+license = "MIT"
 description = "Open-source TDxNavLib.dll replacement for Nomad Sculpt and NavLib apps"
 
 [lib]
