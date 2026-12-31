@@ -25,14 +25,14 @@ pub fn active_process_name() -> Option<String> {
         }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return None;
+            return Some("<elevated>".to_string());
         }
         let mut buf = [0u16; 512];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
         CloseHandle(handle);
         if ok == 0 || len == 0 {
-            return None;
+            return Some("<elevated>".to_string());
         }
         let os = OsString::from_wide(&buf[..len as usize]);
         Path::new(&os)

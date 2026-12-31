@@ -626,6 +626,21 @@ impl DaemonState {
         false
     }
 
+    fn apply_gui_context(&mut self, profile_idx: usize, layer_idx: usize) -> bool {
+        if !self.is_gui_focused() || self.cfg.profiles.is_empty() {
+            return false;
+        }
+        let p_idx = profile_idx.min(self.cfg.profiles.len() - 1);
+        let l_idx = layer_idx.min(self.cfg.profiles[p_idx].layers.len().saturating_sub(1));
+        let changed = self.profile_idx != p_idx
+            || self.layer_idx != l_idx
+            || self.global_overlay_layer.is_some();
+        self.profile_idx = p_idx;
+        self.layer_idx = l_idx;
+        self.global_overlay_layer = None;
+        changed
+    }
+
     fn hw_backlight_percent(&self, sleeping: bool) -> u8 {
         if sleeping {
             0
@@ -1264,6 +1279,36 @@ fn run_daemon_loop(
                         apply_lcd_frame(&mut state, hid.as_ref(), &lcd_worker, false, wave_phase, &now_playing);
                     }
                     snapshot_dirty = true;
+                }
+                IpcCommand::SetGuiContext {
+                    profile_idx,
+                    layer_idx,
+                } => {
+                    if !state.is_gui_focused() {
+                        if let Some(proc_name) = window::active_process_name() {
+                            if proc_name.eq_ignore_ascii_case("wturval-gui.exe") {
+                                state.active_process = Some(proc_name);
+                            }
+                        }
+                    }
+                    if state.apply_gui_context(profile_idx, layer_idx) {
+                        wake_idle_for_ipc(
+                            &mut idle_mgr,
+                            &mut state,
+                            &mut media_player,
+                            &now_playing,
+                            now,
+                        );
+                        apply_lcd_frame(
+                            &mut state,
+                            hid.as_ref(),
+                            &lcd_worker,
+                            false,
+                            wave_phase,
+                            &now_playing,
+                        );
+                        snapshot_dirty = true;
+                    }
                 }
                 IpcCommand::Shutdown => {
                     media_player = None;
@@ -2188,5 +2233,59 @@ mod tests {
         assert_eq!(idle_mgr.phase(), crate::idle::IdlePhase::Active);
         shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
         now_playing.shutdown();
+    }
+
+    #[test]
+    fn test_gui_context_sync_and_elevated_window_focus() {
+        let mut cfg = wturval_core::config::AppConfig::default_starter();
+        let layer2 = wturval_core::config::LayerConfig {
+            name: "Layer 2".to_string(),
+            ..Default::default()
+        };
+        cfg.profiles[0].layers.push(layer2);
+        let mut state = super::DaemonState::new(std::path::PathBuf::from("test.toml"), cfg);
+
+        // 1. Focused on 1-layer Blender
+        assert!(state.on_foreground_process("blender.exe"));
+        let blender_idx = state.profile_idx;
+        assert_eq!(state.cfg.profiles[blender_idx].name, "Blender");
+
+        // While Blender is focused, apply_gui_context is ignored
+        assert!(!state.apply_gui_context(0, 0));
+        assert_eq!(state.profile_idx, blender_idx);
+
+        // 2. Switch to WturVal GUI and sync context to 2-layer Global
+        assert!(!state.on_foreground_process("wturval-gui.exe"));
+        assert!(state.is_gui_focused());
+        assert!(state.apply_gui_context(0, 0));
+        assert_eq!(state.profile_idx, 0);
+        assert_eq!(state.layer_idx, 0);
+
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lcd_worker = super::LcdWorker::spawn(std::sync::Arc::clone(&shutdown));
+        let now_playing = crate::now_playing::NowPlayingMonitor::spawn(std::sync::Arc::clone(&shutdown));
+        let osd = crate::osd::OsdNotifier::spawn(std::sync::Arc::clone(&shutdown));
+        let input = crate::input::InputEmulator::new();
+
+        super::handle_action(
+            &wturval_core::config::Action::NextLayer,
+            &mut state,
+            &input,
+            None,
+            &lcd_worker,
+            0.0,
+            &now_playing,
+            &osd,
+        );
+        assert_eq!(state.layer_idx, 1);
+
+        // 3. Elevated window clears sticky GUI focus and switches back to Global
+        state.on_foreground_process("<elevated>");
+        assert!(!state.is_gui_focused());
+        assert_eq!(state.profile_idx, 0);
+
+        shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
+        now_playing.shutdown();
+        lcd_worker.shutdown();
     }
 }

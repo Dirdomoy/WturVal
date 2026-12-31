@@ -241,6 +241,10 @@ pub enum IpcCommand {
     SetLcdMode(LcdMode),
     CycleLcdMode,
     SetSoftBrightness(f32),
+    SetGuiContext {
+        profile_idx: usize,
+        layer_idx: usize,
+    },
     Shutdown,
 }
 
@@ -477,6 +481,13 @@ fn handle_client(
                     }
                     "cycle_lcd_mode" => Some(IpcCommand::CycleLcdMode),
                     "set_soft_brightness" => Some(IpcCommand::SetSoftBrightness(req.value.unwrap_or(0.5))),
+                    "set_gui_context" => req.mode.as_deref().and_then(|s| {
+                        let (p, l) = s.split_once(':')?;
+                        Some(IpcCommand::SetGuiContext {
+                            profile_idx: p.parse().ok()?,
+                            layer_idx: l.parse().ok()?,
+                        })
+                    }),
                     "shutdown" => Some(IpcCommand::Shutdown),
                     _ => None,
                 };

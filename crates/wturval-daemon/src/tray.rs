@@ -142,6 +142,7 @@ pub fn run_tray_loop(
         }
         while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == exit_id {
+                close_existing_gui_window();
                 shutdown.store(true, Ordering::Relaxed);
                 let _ = tx.send(IpcCommand::Shutdown);
                 return Ok(());
@@ -207,6 +208,25 @@ fn focus_existing_gui_window() -> bool {
 fn focus_existing_gui_window() -> bool {
     false
 }
+
+#[cfg(windows)]
+fn close_existing_gui_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
+
+    let wide_title: Vec<u16> = "WturVal — SpaceMouse Enterprise"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide_title.as_ptr());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn close_existing_gui_window() {}
 
 pub(crate) fn launch_configurator_or_config(config_path: &Path) {
     if focus_existing_gui_window() {

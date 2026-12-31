@@ -160,6 +160,13 @@ impl Action {
     pub const fn is_active(&self) -> bool {
         !matches!(self, Self::None)
     }
+
+    pub const fn is_layer_switch(&self) -> bool {
+        matches!(
+            self,
+            Self::NextLayer | Self::SwitchLayer { .. } | Self::ToggleGlobalLayer { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -167,6 +174,13 @@ impl Action {
 pub struct ButtonBinding {
     pub short: Option<Action>,
     pub long: Option<Action>,
+}
+
+impl ButtonBinding {
+    pub fn has_layer_switch(&self) -> bool {
+        self.short.as_ref().is_some_and(Action::is_layer_switch)
+            || self.long.as_ref().is_some_and(Action::is_layer_switch)
+    }
 }
 
 fn is_false(v: &bool) -> bool {
@@ -668,7 +682,17 @@ impl AppConfig {
                 {
                     return g_l0.and_then(|l| l.bindings.get(&button).cloned());
                 }
-                return target.and_then(|l| l.bindings.get(&button).cloned());
+                if let Some(own) = target.and_then(|l| l.bindings.get(&button)) {
+                    return Some(own.clone());
+                }
+                if target_idx > 0 {
+                    if let Some(l0_bind) = g_l0.and_then(|l| l.bindings.get(&button)) {
+                        if l0_bind.has_layer_switch() {
+                            return Some(l0_bind.clone());
+                        }
+                    }
+                }
+                return None;
             }
             return target
                 .and_then(|l| l.bindings.get(&button).cloned())
@@ -688,7 +712,17 @@ impl AppConfig {
             {
                 return g_l0.and_then(|l| l.bindings.get(&button).cloned());
             }
-            return layer.and_then(|l| l.bindings.get(&button).cloned());
+            if let Some(own) = layer.and_then(|l| l.bindings.get(&button)) {
+                return Some(own.clone());
+            }
+            if l_idx > 0 {
+                if let Some(l0_bind) = profile.layers.first().and_then(|l| l.bindings.get(&button)) {
+                    if l0_bind.has_layer_switch() {
+                        return Some(l0_bind.clone());
+                    }
+                }
+            }
+            return None;
         }
 
         if let Some(b) = layer.and_then(|l| l.bindings.get(&button)) {
@@ -729,14 +763,24 @@ impl AppConfig {
         let on_global_l0 = self.is_global_profile(eff_p_idx) && eff_l_idx == 0;
         let active_layer = self.profiles[eff_p_idx].layers.get(eff_l_idx);
         let g_l0 = self.profiles[g_idx].layers.first();
+        let p_l0 = self.profiles[eff_p_idx].layers.first();
 
         std::array::from_fn(|i| {
             let cell = active_layer.and_then(|l| l.lcd_cells.get(i));
             if !on_global_l0 && cell.is_some_and(|c| c.inherit_global) {
-                g_l0.and_then(|l| l.lcd_cells.get(i)).cloned().unwrap_or_default()
-            } else {
-                cell.cloned().unwrap_or_default()
+                return g_l0.and_then(|l| l.lcd_cells.get(i)).cloned().unwrap_or_default();
             }
+            let btn = Button::ALL[i];
+            if eff_l_idx > 0
+                && cell.is_none_or(|c| c.label.is_empty() && c.icon.is_none())
+                && !active_layer.is_some_and(|l| l.bindings.contains_key(&btn))
+                && p_l0
+                    .and_then(|l| l.bindings.get(&btn))
+                    .is_some_and(ButtonBinding::has_layer_switch)
+            {
+                return p_l0.and_then(|l| l.lcd_cells.get(i)).cloned().unwrap_or_default();
+            }
+            cell.cloned().unwrap_or_default()
         })
     }
 
@@ -1076,5 +1120,41 @@ key = "E"
         let legacy_center = toml_text.replacen("status_position = \"top_center\"", "status_position = \"bottom_center\"", 1);
         let parsed_center = AppConfig::from_toml_str(&legacy_center).unwrap();
         assert_eq!(parsed_center.lcd.status_position, LcdStatusPosition::TopCenter);
+    }
+
+    #[test]
+    fn test_function_key_layer_switch_inherits_from_layer0_unless_overridden() {
+        let mut cfg = AppConfig::default_starter();
+        let layer2 = LayerConfig {
+            name: "Layer 2".to_string(),
+            ..Default::default()
+        };
+        cfg.profiles[0].layers.push(layer2);
+
+        // 1. Empty Layer 2 inherits Key12 = NextLayer and "Layer" LCD cell from Layer 0
+        assert_eq!(
+            cfg.resolve_binding(0, 1, None, Button::Key12).and_then(|b| b.short),
+            Some(Action::NextLayer)
+        );
+        let cells_l2 = cfg.resolve_lcd_cells(0, 1, None);
+        assert_eq!(cells_l2[11].label, "Layer");
+
+        // 2. Non-layer-switch Key1 = Copy on Layer 0 does NOT leak to Layer 2 when inherit_global == false
+        assert!(cfg.resolve_binding(0, 1, None, Button::Key1).is_none());
+
+        // 3. Explicit Action::None on Layer 2 stops the Layer 0 fallback
+        cfg.profiles[0].layers[1].bindings.insert(
+            Button::Key12,
+            ButtonBinding {
+                short: Some(Action::None),
+                long: None,
+            },
+        );
+        assert_eq!(
+            cfg.resolve_binding(0, 1, None, Button::Key12).and_then(|b| b.short),
+            Some(Action::None)
+        );
+        let cells_l2_off = cfg.resolve_lcd_cells(0, 1, None);
+        assert!(cells_l2_off[11].label.is_empty());
     }
 }

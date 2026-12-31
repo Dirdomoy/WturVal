@@ -116,6 +116,7 @@ export class AppStore {
   private unlistenFocus: (() => void) | null = null;
   private onWinFocus = (): void => {
     this.windowFocused = true;
+    this.syncGuiContextToDaemon();
   };
   private onWinBlur = (): void => {
     this.windowFocused = false;
@@ -186,6 +187,7 @@ export class AppStore {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastDaemonLayerSig: string | null = null;
   private stopped = false;
 
   onAxes(cb: (axes: readonly number[]) => void): () => void {
@@ -264,6 +266,16 @@ export class AppStore {
     return Boolean(a && a.type !== 'none');
   }
 
+  isLayerSwitchAction(a: Action | null | undefined): boolean {
+    return Boolean(
+      a && (a.type === 'next_layer' || a.type === 'switch_layer' || a.type === 'toggle_global_layer'),
+    );
+  }
+
+  bindingHasLayerSwitch(b: ButtonBinding | null | undefined): boolean {
+    return this.isLayerSwitchAction(b?.short) || this.isLayerSwitchAction(b?.long);
+  }
+
   getButtonOrigin(buttonId: string): 'global' | 'layer0' | 'local' | 'disabled' | 'none' {
     const p = this.activeProfile;
     const l = this.activeLayer;
@@ -277,11 +289,16 @@ export class AppStore {
         return 'global';
       }
       const own = l.bindings[buttonId];
-      if (!own) return 'none';
-      if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
-        return 'disabled';
+      if (own) {
+        if (!this.isActionActive(own.short) && !this.isActionActive(own.long)) {
+          return 'disabled';
+        }
+        return 'local';
       }
-      return 'local';
+      if (this.layerIdx > 0 && this.bindingHasLayerSwitch(p.layers[0]?.bindings[buttonId])) {
+        return 'layer0';
+      }
+      return 'none';
     }
 
     const own = l.bindings[buttonId];
@@ -312,7 +329,11 @@ export class AppStore {
       if (!onGlobalL0 && l.lcd_cells[fIdx]?.inherit_global) {
         return gL0?.bindings[buttonId] ?? null;
       }
-      return l.bindings[buttonId] ?? null;
+      if (l.bindings[buttonId]) return l.bindings[buttonId];
+      if (this.layerIdx > 0 && this.bindingHasLayerSwitch(p.layers[0]?.bindings[buttonId])) {
+        return p.layers[0]?.bindings[buttonId] ?? null;
+      }
+      return null;
     }
 
     if (l.bindings[buttonId]) return l.bindings[buttonId];
@@ -326,6 +347,7 @@ export class AppStore {
   }
 
   resolveLcdCell(cellIdx: number): { cell: LcdCellConfig; inherited: boolean } {
+    const p = this.activeProfile;
     const l = this.activeLayer;
     const gCell = this.globalProfile?.layers[0]?.lcd_cells[cellIdx];
     const localCell = l?.lcd_cells[cellIdx] ?? { label: '', accent: '#ECCF68' };
@@ -333,6 +355,19 @@ export class AppStore {
     if (!onGlobalL0 && localCell.inherit_global) {
       return {
         cell: gCell ?? { label: '', accent: '#ECCF68' },
+        inherited: true,
+      };
+    }
+    const keyId = `key${cellIdx + 1}`;
+    if (
+      this.layerIdx > 0 &&
+      !localCell.label &&
+      !localCell.icon &&
+      !l?.bindings[keyId] &&
+      this.bindingHasLayerSwitch(p?.layers[0]?.bindings[keyId])
+    ) {
+      return {
+        cell: p?.layers[0]?.lcd_cells[cellIdx] ?? { label: '', accent: '#ECCF68' },
         inherited: true,
       };
     }
@@ -425,6 +460,7 @@ export class AppStore {
       }
       this.schedulePreview(0);
       this.attachWindowListeners();
+      this.syncGuiContextToDaemon();
       this.connectAxesWs();
       this.startPolling();
     } catch (e) {
@@ -445,6 +481,7 @@ export class AppStore {
       void getCurrentWindow()
         .onFocusChanged(({ payload }) => {
           this.windowFocused = payload;
+          if (payload) this.syncGuiContextToDaemon();
         })
         .then((unlisten) => {
           if (this.stopped) {
@@ -571,6 +608,24 @@ export class AppStore {
       if (!daemonMetaEqual(this.daemon, next)) {
         this.daemon = next;
       }
+      const sig = next
+        ? `${next.profile_name}:${next.layer_index}:${next.global_overlay_layer ?? ''}`
+        : null;
+      if (
+        sig !== null &&
+        this.lastDaemonLayerSig !== null &&
+        sig !== this.lastDaemonLayerSig &&
+        next &&
+        next.global_overlay_layer == null &&
+        this.activeProfile?.name === next.profile_name
+      ) {
+        const clamped = Math.min(next.layer_index, Math.max(0, this.activeProfile.layers.length - 1));
+        if (this.layerIdx !== clamped) {
+          this.layerIdx = clamped;
+          this.schedulePreview(0);
+        }
+      }
+      this.lastDaemonLayerSig = sig;
       if (next?.last_axes && performance.now() - this.lastWsAxesMs > 600) {
         this.pushAxes(next.last_axes);
       } else if (!next && performance.now() - this.lastWsAxesMs > 600) {
@@ -713,15 +768,22 @@ export class AppStore {
     }
   }
 
+  syncGuiContextToDaemon(): void {
+    if (!this.windowFocused || this.docHidden || !this.config) return;
+    void daemonControl('set_gui_context', undefined, `${this.profileIdx}:${this.layerIdx}`);
+  }
+
   selectProfile(idx: number): void {
     this.profileIdx = idx;
     this.layerIdx = 0;
     this.schedulePreview(0);
+    this.syncGuiContextToDaemon();
   }
 
   selectLayer(idx: number): void {
     this.layerIdx = idx;
     this.schedulePreview(0);
+    this.syncGuiContextToDaemon();
   }
 
   addProfile(name: string): void {
